@@ -1,20 +1,36 @@
-# Marketplace Secondhand Online (Azure)
+# Smart Task Manager in Azure
 
-## Despre
-Aplicatia propusa este un magazin online in care utilizatorii pot atat sa vanda produse proprii cat si sa cumpere alte produse postate de catre alti utilizatori. 
+## Despre: 
+Proiectul propus este un Task Manager bazat pe aplicatia populara de gestiune a proiectelor, Jira. Aceasta este o aplicatie care ajuta la structurarea task-urilor astfel incat sa poata fi implementate diferite workflow-uri (precum Agile sau Kanban). 
 
-## Roluri: 
-- Vizitator = utilizator neautentificat, poate doar sa vizioneze anunturile publice 
-- Utilizator = autentificat, poate publica, edita si urmari anunturi in functie de permisiunile acestuia + poate vedea datele de contact ale vanzatorului pentru a il putea contacta
-- Admin = moderator, sterge anunturile raportate sau inchide conturile utilizatorilor cu multiple rapoarte
 
-## Functionalitati: 
 
-1. Operatii CRUD pentru anunturile vanzarii obiectelor (creare, stergere, editare, citire). Fiecare anunt avand: titlu, descriere, pret, categorie, multiple poze (cel mai probabil prima fiind principala) si un utilizator asociat care a postat anuntul.
-2. Lista de anunturi (sortata descrescator dupa data postarii) cu filtrare dupa categorie si interval de pret. 
-3. Thumbnail-uri bazate pe pozele adaugate de catre publicantul anuntului.
-4. Marcarea categoriilor si a anunturilor ca favorite
-5. Primirea unei notificari pentru anunturi dintr-o categorie/ lista favorita.
-6. O pagina de home cu anunturile favorite ale unui utilizator.
-7. Operatiile de moderare ale adminului (ascunderea anuturilor, categoriilor etc.)
-8. Moderare automata folosind Azure AI = cand un anunt este publicat, acesta urmeaza sa fie scanat si, in cazul in care primeste un flag, sa fie adaugat intr-o lista de verificare a adminului.
+### Functionalitati: 
+- Operatii CRUD pentru: proiecte (denumite board-uri), coloane (care pot fi numite, de exemplu: "To do", "Done", "Bugs" etc.), task-uri (tichetele propriu-zise ce trebuie rezolvate de catre membrii proiectului), comentarii (individuale per task)
+- Autentificare cu Microsoft Entra ID
+- Asignarea task-urilor catre membrii board-ului facuta de owner/ admin si autoasignarea facuta de membrii simpli 
+- Gestionarea membrilor board-ului de catre owner
+- Crearea unui draft de task ce poate fi aprobat de utilizator folosind un LLM (genereaza titlu, descriere, prioritate dintr-o descriere scurta)
+- Atasamente pentru task-uri (fisiere sau screenshot-uri depinzand de caz) pastrate in Blob Storage
+- Notificari in cazul asignarii unui membru catre un task sau in cazul primirii unui comentariu
+
+### Tech Stack: 
+- Django REST framework backend API 
+- React + TypeScript frontend 
+
+### Roluri utilizatori: 
+- Membru al unui board (proiect)
+- Owner/ Admin board  
+
+### Arhitectura propusa: 
+
+![alt text](arhitectura.png)
+
+### Servicii Azure
+- **Compute:** App Service (API-ul, ca container Docker), Static Web Apps (frontend), Azure Function (notificari)
+- **Storage:** Azure Database for PostgreSQL, Blob Storage (atasamente)
+- **Networking:** VNet cu subnet-uri si NSG, private endpoints pentru baza de date, Blob, Key Vault si Azure OpenAI
+- **Security:** Entra ID, Managed Identity (fara parole in cod), RBAC, Key Vault pentru secrete
+- **Integrare:** Service Bus pentru notificari asincrone (retry, dead-letter queue)
+- **Observabilitate:** Application Insights, Log Analytics cu interogari KQL, alerte
+- **Deployment:** Terraform pentru infrastructura, Docker + Azure Container Registry, CI/CD cu GitHub Actions
