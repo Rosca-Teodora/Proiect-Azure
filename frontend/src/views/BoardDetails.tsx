@@ -16,6 +16,7 @@ import PriorityTag from "../components/PriorityTag";
 import MemberAvatars from "../components/MemberAvatars";
 import MembersPanel from "../components/MembersPanel";
 import { toneFor, initialsFor } from "../components/avatar";
+import { formatDeadline, isOverdue } from "../components/deadline";
 import { useAuth } from "../AuthContext";
 
 
@@ -58,9 +59,10 @@ function CreateColumnForm({ boardId, nextPosition, onCreated }: {
     );
 }
 
-function ColumnCard({ column, boardId, onChanged }: {
+function ColumnCard({ column, boardId, isOwner, onChanged }: {
         column: Column;
         boardId: number;
+        isOwner: boolean; // only the owner renames or deletes columns
         onChanged: () => void;
     }) {
     const [editing, setEditing] = useState(false);
@@ -79,8 +81,12 @@ function ColumnCard({ column, boardId, onChanged }: {
     }
 
     async function handleDelete() {
-        if (!window.confirm(`Delete column "${column.name}" and its tasks?`)) return;
         setError(null);
+        if (column.tasks.length > 0) { // the backend refuses this too
+            setError("Move or delete the tasks in this column first.");
+            return;
+        }
+        if (!window.confirm(`Delete the empty column "${column.name}"?`)) return;
         try {
         await deleteColumn(column.id);
         onChanged();
@@ -120,10 +126,12 @@ function ColumnCard({ column, boardId, onChanged }: {
                 <h2 className="truncate text-label font-semibold tracking-[-0.01em] text-ink">{column.name}</h2>
                 <span className="text-meta tabular-nums text-ink-faint">{column.tasks.length}</span>
             </div>
-            <div className="flex items-center gap-0.5">
-                <button className="btn btn-sm btn-ghost" onClick={() => setEditing(true)}>Edit</button>
-                <button className="btn btn-sm btn-danger" onClick={handleDelete}>Delete</button>
-            </div>
+            {isOwner && (
+                <div className="flex items-center gap-0.5">
+                    <button className="btn btn-sm btn-ghost" onClick={() => setEditing(true)}>Edit</button>
+                    <button className="btn btn-sm btn-danger" onClick={handleDelete}>Delete</button>
+                </div>
+            )}
             </header>
         )}
         {error && <p className="field-error px-3 pb-2">{error}</p>}
@@ -144,6 +152,14 @@ function ColumnCard({ column, boardId, onChanged }: {
                     <PriorityTag priority={task.priority} />
                 </span>
                 <span className="mt-1 block text-body font-medium leading-snug text-ink">{task.title}</span>
+                {task.deadline && (
+                    <time
+                        dateTime={task.deadline}
+                        className={`mt-1.5 block text-meta tabular-nums ${isOverdue(task.deadline) ? "font-medium text-danger" : "text-ink-muted"}`}
+                    >
+                        {isOverdue(task.deadline) ? "Overdue, was due " : "Due "}{formatDeadline(task.deadline)}
+                    </time>
+                )}
                 {(task.assignees ?? []).length > 0 && (
                     <span className="mt-2 flex items-center">
                         {(task.assignees ?? []).slice(0, 3).map((a) => (
@@ -396,14 +412,17 @@ function BoardDetailPage() {
                 key={column.id}
                 column={column}
                 boardId={board.id}
+                isOwner={isOwner}
                 onChanged={refetchBoard}
             />
             ))}
+            {isOwner && (
             <CreateColumnForm
                     boardId={board.id}
                     nextPosition={board.columns.length + 1}
                     onCreated={refetchBoard}
             />
+            )}
         </div>
         </div>
         </main>

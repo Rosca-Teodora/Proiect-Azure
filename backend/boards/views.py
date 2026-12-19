@@ -7,8 +7,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from . models import Board, Task, Column, UserBoard, AssignedTask, Comment
 from rest_framework.permissions import AllowAny, IsAuthenticated
-from rest_framework.exceptions import PermissionDenied
-from .permissions import BoardMemberPermission, TaskAndColumnBoardMemberPermission, CommentPermission, AssignmentPermission, MembershipPermission, is_member, is_owner, ROLE_OWNER, ROLE_MEMBER
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from .permissions import BoardMemberPermission, ColumnPermission, TaskPermission, CommentPermission, AssignmentPermission, MembershipPermission, is_member, is_owner, ROLE_OWNER, ROLE_MEMBER
 from rest_framework.decorators import action
 from rest_framework import status
 from rest_framework.throttling import UserRateThrottle
@@ -104,20 +104,26 @@ class BoardViewSet(viewsets.ModelViewSet):
 class ColumnViewSet(viewsets.ModelViewSet):
     serializer_class = ColumnSerializer
     queryset = Column.objects.all()
-    permission_classes = [IsAuthenticated, TaskAndColumnBoardMemberPermission]
+    permission_classes = [IsAuthenticated, ColumnPermission]
     
     def get_queryset(self):
         return Column.objects.filter(board__userboard__user = self.request.user) # column -> board -> userboard -> user = current request's user
 
     def perform_create(self, serializer): # object permissions don't run on POST
-        if not is_member(self.request.user, serializer.validated_data["board"]):
-            raise PermissionDenied("You are not a member of this board.")
+        if not is_owner(self.request.user, serializer.validated_data["board"]):
+            raise PermissionDenied("Only the board owner can add columns.")
         serializer.save()
+
+    def perform_destroy(self, instance):
+        # tasks protect their column (on_delete=PROTECT), answer with 400 instead of a server error
+        if instance.task_set.exists():
+            raise ValidationError({"detail": "Move or delete the tasks in this column first."})
+        instance.delete()
 
 class TaskViewSet(viewsets.ModelViewSet):
     serializer_class = TaskSerializer
     queryset = Task.objects.all()
-    permission_classes = [IsAuthenticated, TaskAndColumnBoardMemberPermission]
+    permission_classes = [IsAuthenticated, TaskPermission]
     
     def get_queryset(self):
         return Task.objects.filter(board__userboard__user = self.request.user) 

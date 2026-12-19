@@ -21,8 +21,19 @@ class BoardMemberPermission(permissions.BasePermission):
         return is_owner(request.user, obj)
 
 
-class TaskAndColumnBoardMemberPermission(permissions.BasePermission):
+class ColumnPermission(permissions.BasePermission):
+    # members see the columns, only the owner changes the board's structure
     def has_object_permission(self, request, view, obj):
+        if request.method in permissions.SAFE_METHODS:
+            return is_member(request.user, obj.board)
+        return is_owner(request.user, obj.board)
+
+
+class TaskPermission(permissions.BasePermission):
+    # members create, edit and move tasks, only the owner deletes them
+    def has_object_permission(self, request, view, obj):
+        if request.method == "DELETE":
+            return is_owner(request.user, obj.board)
         return is_member(request.user, obj.board)
 
 

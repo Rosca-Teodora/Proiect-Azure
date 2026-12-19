@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { createTask, type Column, type Priority } from "../Api";
 import { PRIORITY_OPTIONS } from "../components/priority";
+import { toDeadline } from "../components/deadline";
 
 type Props = {
     boardId: number;
@@ -14,6 +15,7 @@ function CreateTaskForm({ boardId, columns, onCreated, onCancel }: Props) {
     const [description, setDescription] = useState("");
     const [statusId, setStatusId] = useState<number | null>(columns[0]?.id ?? null);
     const [priority, setPriority] = useState<Priority>("MED");
+    const [dueDay, setDueDay] = useState(""); // yyyy-mm-dd from the date input, "" = no deadline
     const [error, setError] = useState<string | null>(null);
 
     async function handleSave() {
@@ -29,6 +31,7 @@ function CreateTaskForm({ boardId, columns, onCreated, onCancel }: Props) {
                 title,
                 description,
                 priority,
+                deadline: toDeadline(dueDay),
                 position: 1.0,  // simple default; ordering can improve later
             });
             onCreated();  // tell the parent to refetch the board (and close)
@@ -84,6 +87,15 @@ function CreateTaskForm({ boardId, columns, onCreated, onCancel }: Props) {
                     </select>
                 </label>
             </div>
+            <label className="flex flex-col gap-1">
+                <span className="text-meta font-medium text-ink-muted">Due date (optional)</span>
+                <input
+                    type="date"
+                    className="input"
+                    value={dueDay}
+                    onChange={(e) => setDueDay(e.target.value)}
+                />
+            </label>
             {error && <p className="field-error">{error}</p>}
             <div className="mt-0.5 flex gap-2">
                 <button

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { draftTask, createTask, type Column, type Priority } from "../Api";
 import { PRIORITY_OPTIONS } from "../components/priority";
+import { toDeadline } from "../components/deadline";
 
 type Props = {
     boardId: number;
@@ -18,6 +19,7 @@ function DraftTask({ boardId, columns, onCreated }: Props) {
     const [title, setTitle] = useState("");
     const [description, setDescription] = useState("");
     const [priority, setPriority] = useState<Priority>("MED");
+    const [dueDay, setDueDay] = useState(""); // the ai doesn't guess deadlines, the user picks one
     const [editing, setEditing] = useState(false);
 
     async function handleDraft() {
@@ -40,6 +42,7 @@ function DraftTask({ boardId, columns, onCreated }: Props) {
         setTitle("");
         setDescription("");
         setPriority("MED");
+        setDueDay("");
         setEditing(false);
     }
 
@@ -56,6 +59,7 @@ function DraftTask({ boardId, columns, onCreated }: Props) {
             title,
             description,
             priority,
+            deadline: toDeadline(dueDay),
             position: 1.0,  // simple default; ordering can improve later
         });
         // reset
@@ -165,6 +169,16 @@ function DraftTask({ boardId, columns, onCreated }: Props) {
                     </select>
                 </label>
                 </div>
+
+                <label className="flex flex-col gap-1">
+                <span className="text-meta font-medium text-ink-muted">Due date (optional)</span>
+                <input
+                    type="date"
+                    className="input"
+                    value={dueDay}
+                    onChange={(e) => setDueDay(e.target.value)}
+                />
+                </label>
 
                 {error && <p className="field-error" role="alert">{error}</p>}
 

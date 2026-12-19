@@ -22,6 +22,7 @@ import { useAuth } from "../AuthContext";
 import PriorityTag from "../components/PriorityTag";
 import AssigneeChip from "../components/AssigneeChip";
 import { PRIORITY_OPTIONS } from "../components/priority";
+import { toDeadline, toDateInput, formatDeadline, isOverdue } from "../components/deadline";
 
 const DATE_FORMAT: Intl.DateTimeFormatOptions = {
     day: "numeric",
@@ -59,6 +60,7 @@ function TaskDetailPage() {
     const [description, setDescription] = useState("");
     const [statusId, setStatusId] = useState<number | null>(null);
     const [priority, setPriority] = useState<Priority>("MED");
+    const [dueDay, setDueDay] = useState("");
     const [saving, setSaving] = useState(false);
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [actionError, setActionError] = useState<string | null>(null);
@@ -116,6 +118,7 @@ function TaskDetailPage() {
         setDescription(task.description);
         setStatusId(task.status);
         setPriority(task.priority);
+        setDueDay(toDateInput(task.deadline));
         setEditing(true);
     }
 
@@ -128,7 +131,7 @@ function TaskDetailPage() {
         }
         setSaving(true);
         try {
-            await updateTask(task.id, { title: title.trim(), description, status: statusId, priority });
+            await updateTask(task.id, { title: title.trim(), description, status: statusId, priority, deadline: toDeadline(dueDay) });
             setEditing(false);
             refetchTask();
         } catch (err) {
@@ -353,7 +356,21 @@ function TaskDetailPage() {
                                     ))}
                                 </select>
                             </label>
+                            <label className="flex min-w-40 flex-1 flex-col gap-1">
+                                <span className="text-meta font-medium text-ink-muted">Due date</span>
+                                <input
+                                    type="date"
+                                    className="input"
+                                    value={dueDay}
+                                    onChange={(e) => setDueDay(e.target.value)}
+                                />
+                            </label>
                         </div>
+                        {dueDay && (
+                            <button className="-mt-2 self-start rounded-control text-meta text-ink-muted underline underline-offset-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" onClick={() => setDueDay("")}>
+                                Remove due date
+                            </button>
+                        )}
 
                         {actionError && (
                             <p className="rounded-control bg-danger-soft px-2.5 py-2 text-meta text-danger" role="alert">
@@ -393,12 +410,14 @@ function TaskDetailPage() {
                             <button className="btn btn-md btn-secondary" onClick={startEdit}>
                                 Edit task
                             </button>
-                            <button
-                                className="btn btn-md btn-danger"
-                                onClick={() => setConfirmDelete(true)}
-                            >
-                                Delete
-                            </button>
+                            {isOwner && ( // only the owner deletes tasks (enforced by the backend as well)
+                                <button
+                                    className="btn btn-md btn-danger"
+                                    onClick={() => setConfirmDelete(true)}
+                                >
+                                    Delete
+                                </button>
+                            )}
                         </div>
                     </header>
 
@@ -528,6 +547,19 @@ function TaskDetailPage() {
                                 <MetaRow label="Column">{column?.name ?? "Unknown"}</MetaRow>
                                 <MetaRow label="Priority">
                                     <PriorityTag priority={task.priority} />
+                                </MetaRow>
+                                <MetaRow label="Due">
+                                    {task.deadline ? (
+                                        <time
+                                            dateTime={task.deadline}
+                                            className={`tabular-nums ${isOverdue(task.deadline) ? "font-medium text-danger" : ""}`}
+                                        >
+                                            {formatDeadline(task.deadline, true)}
+                                            {isOverdue(task.deadline) && " (overdue)"}
+                                        </time>
+                                    ) : (
+                                        <span className="text-ink-faint">No due date</span>
+                                    )}
                                 </MetaRow>
                                 <MetaRow label="Created">
                                     <time dateTime={task.created_date} className="tabular-nums">

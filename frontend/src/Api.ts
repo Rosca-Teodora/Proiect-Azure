@@ -169,6 +169,7 @@ export type CreateTaskInput = {
     description: string;
     position: number;
     priority?: Priority;
+    deadline?: string | null;
 };
 
 export type Board = {
@@ -184,6 +185,7 @@ export type Task = {
     title: string;
     description: string;
     priority: Priority;
+    deadline: string | null;
     assignees: Assignment[];
 };
 
@@ -252,6 +254,7 @@ export type TaskDetail = {
     status: number;
     board: number;
     priority: Priority;
+    deadline: string | null;
 };
 
 export type Assignment = {
@@ -356,7 +359,7 @@ export async function updateColumn(id: number, data: { name?: string }): Promise
   await mutate(`/columns/${id}/`, "PATCH", data);
 }
 
-export async function updateTask(id: number, data: { title?: string; description?: string; status?: number; priority?: Priority }): Promise<void> {
+export async function updateTask(id: number, data: { title?: string; description?: string; status?: number; priority?: Priority; deadline?: string | null }): Promise<void> {
   await mutate(`/tasks/${id}/`, "PATCH", data);
 }
 

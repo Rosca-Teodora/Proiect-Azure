@@ -118,6 +118,34 @@ class TaskTests(BaseSetup):
         self.assertEqual(res.status_code, status.HTTP_200_OK)
 
 
+class TaskDeleteAndDeadlineTests(BaseSetup):
+    def test_member_cannot_delete_task_but_owner_can(self):
+        self.login(self.member)
+        self.assertEqual(self.client.delete(f"/api/tasks/{self.task.id}/").status_code, status.HTTP_403_FORBIDDEN)
+        self.login(self.owner)
+        self.assertEqual(self.client.delete(f"/api/tasks/{self.task.id}/").status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_member_can_set_and_clear_deadline(self):
+        self.login(self.member)
+        deadline = (timezone.now() + timedelta(days=3)).replace(microsecond=0)
+        res = self.client.patch(f"/api/tasks/{self.task.id}/", {"deadline": deadline.isoformat()}, format="json")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.deadline, deadline)
+        res = self.client.patch(f"/api/tasks/{self.task.id}/", {"deadline": None}, format="json")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.task.refresh_from_db()
+        self.assertIsNone(self.task.deadline)
+
+    def test_task_can_be_created_with_deadline(self):
+        self.login(self.member)
+        deadline = (timezone.now() + timedelta(days=1)).replace(microsecond=0)
+        res = self.client.post("/api/tasks/", {"board": self.board.id, "status": self.column.id, "title": "D",
+                                               "position": 1, "deadline": deadline.isoformat()}, format="json")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Task.objects.get(id=res.data["id"]).deadline, deadline)
+
+
 class ColumnTests(BaseSetup):
     def test_outsider_cannot_create_column_on_foreign_board(self):
         self.login(self.outsider)
@@ -125,9 +153,31 @@ class ColumnTests(BaseSetup):
         self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_column_cannot_be_moved_to_another_board(self):
-        self.login(self.member)
+        self.login(self.owner)
         res = self.client.patch(f"/api/columns/{self.column.id}/", {"board": self.other_board.id})
         self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+    def test_member_cannot_add_rename_or_delete_columns(self):
+        self.login(self.member)
+        empty = Column.objects.create(board=self.board, name="Empty", position=1)
+        self.assertEqual(self.client.post("/api/columns/", {"board": self.board.id, "name": "New", "position": 2}).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.patch(f"/api/columns/{empty.id}/", {"name": "x"}).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.delete(f"/api/columns/{empty.id}/").status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.get(f"/api/columns/{empty.id}/").status_code, status.HTTP_200_OK)
+
+    def test_owner_manages_columns(self):
+        self.login(self.owner)
+        res = self.client.post("/api/columns/", {"board": self.board.id, "name": "Done", "position": 1})
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(self.client.patch(f"/api/columns/{res.data['id']}/", {"name": "Shipped"}).status_code, status.HTTP_200_OK)
+        self.assertEqual(self.client.delete(f"/api/columns/{res.data['id']}/").status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_column_with_tasks_cannot_be_deleted(self):
+        self.login(self.owner)
+        res = self.client.delete(f"/api/columns/{self.column.id}/")
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertTrue(Column.objects.filter(id=self.column.id).exists())
 
 
 class BoardTests(BaseSetup):

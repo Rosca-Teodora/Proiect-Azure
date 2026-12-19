@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { getBoards, getMyAssignedTasks, type Board, type MyTask } from "../Api";
 import PriorityTag from "../components/PriorityTag";
 import { formatRole } from "../components/avatar";
+import { formatDeadline } from "../components/deadline";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -36,10 +37,6 @@ function summary(tasks: MyTask[], groups: Group[]) {
     if (overdue > 0) return `${open}, ${overdue} past ${overdue === 1 ? "its" : "their"} deadline.`;
     if (soon > 0) return `${open}, ${soon} due in the next 7 days.`;
     return `${open}.`;
-}
-
-function formatDeadline(deadline: string) {
-    return new Date(deadline).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 
 function TaskRow({ task, overdue }: { task: MyTask; overdue: boolean }) {
