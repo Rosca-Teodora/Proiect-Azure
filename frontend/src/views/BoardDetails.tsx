@@ -15,6 +15,7 @@ import CreateTaskForm from "./CreateTaskForm";
 import PriorityTag from "../components/PriorityTag";
 import MemberAvatars from "../components/MemberAvatars";
 import { toneFor, initialsFor } from "../components/avatar";
+import { useAuth } from "../AuthContext";
 
 
 function CreateColumnForm({ boardId, nextPosition, onCreated }: {
@@ -183,6 +184,7 @@ function BoardDetailPage() {
     const [boardName, setBoardName] = useState("");
     const [boardKey, setBoardKey] = useState("");
     const [actionError, setActionError] = useState<string | null>(null);
+    const { user } = useAuth();
 
     function refetchBoard() {
         if (!boardId) return;
@@ -257,6 +259,9 @@ function BoardDetailPage() {
     }
     if (!board) return null;
 
+    // only the owner can rename or delete the board (enforced by the backend as well)
+    const isOwner = board.members.some((m) => m.username === user?.username && m.role === "owner");
+
     return (
         <main className="min-h-dvh">
         <header className="mx-auto max-w-[1240px] px-10 pt-8 pb-6">
@@ -302,13 +307,17 @@ function BoardDetailPage() {
                     <h1 className="truncate text-title font-semibold tracking-[-0.02em] text-ink">{board.name}</h1>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                    <button className="btn btn-sm btn-ghost" onClick={startEditBoard}>
-                        Edit
-                    </button>
-                    <button className="btn btn-sm btn-danger" onClick={handleDeleteBoard}>
-                        Delete
-                    </button>
-                    <span aria-hidden="true" className="mx-2 h-5 w-px bg-line" />
+                    {isOwner && (
+                        <>
+                            <button className="btn btn-sm btn-ghost" onClick={startEditBoard}>
+                                Edit
+                            </button>
+                            <button className="btn btn-sm btn-danger" onClick={handleDeleteBoard}>
+                                Delete
+                            </button>
+                            <span aria-hidden="true" className="mx-2 h-5 w-px bg-line" />
+                        </>
+                    )}
                     <button
                         className="btn btn-md btn-secondary"
                         aria-expanded={showDraft}

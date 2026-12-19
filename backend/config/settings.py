@@ -44,7 +44,17 @@ REST_FRAMEWORK = {
     ],
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
-    ]
+    ],
+    # rate limits: anon covers login/register (brute force), ai_draft keeps the llm from being spammed
+    'DEFAULT_THROTTLE_CLASSES': [
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle',
+    ],
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': '20/minute',
+        'user': '300/minute',
+        'ai_draft': '10/minute',
+    },
 }
 
 MIDDLEWARE = [

@@ -1,3 +1,190 @@
-from django.test import TestCase
+from unittest.mock import patch
 
-# Create your tests here.
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from rest_framework import status
+from rest_framework.test import APITestCase
+
+from .models import Board, UserBoard, Column, Task, AssignedTask
+from .permissions import ROLE_OWNER, ROLE_MEMBER
+
+User = get_user_model()
+
+
+class BaseSetup(APITestCase):
+    # owner + member on board A, outsider owns board B
+    def setUp(self):
+        cache.clear()  # throttling counters live in the cache
+        self.owner = User.objects.create_user("owner", password="pass-12345")
+        self.member = User.objects.create_user("member", password="pass-12345")
+        self.outsider = User.objects.create_user("outsider", password="pass-12345")
+
+        self.board = Board.objects.create(name="Alpha", key="ALP")
+        UserBoard.objects.create(board=self.board, user=self.owner, role=ROLE_OWNER)
+        UserBoard.objects.create(board=self.board, user=self.member, role=ROLE_MEMBER)
+        self.column = Column.objects.create(board=self.board, name="To do", position=0)
+        self.task = Task.objects.create(board=self.board, status=self.column, title="T", description="", position=0)
+
+        self.other_board = Board.objects.create(name="Beta", key="BET")
+        UserBoard.objects.create(board=self.other_board, user=self.outsider, role=ROLE_OWNER)
+        self.other_column = Column.objects.create(board=self.other_board, name="To do", position=0)
+
+    def login(self, user):
+        self.client.force_authenticate(user)
+
+
+class MembershipTests(BaseSetup):
+    def test_outsider_cannot_see_memberships_of_other_boards(self):
+        self.login(self.outsider)
+        res = self.client.get("/api/memberships/")
+        boards = {m["board"] for m in res.data}
+        self.assertNotIn(self.board.id, boards)
+
+    def test_outsider_cannot_add_himself_to_a_board(self):
+        self.login(self.outsider)
+        res = self.client.post("/api/memberships/", {"board": self.board.id, "username": "outsider"})
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(UserBoard.objects.filter(board=self.board, user=self.outsider).exists())
+
+    def test_member_cannot_add_others(self):
+        self.login(self.member)
+        res = self.client.post("/api/memberships/", {"board": self.board.id, "username": "outsider"})
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_owner_adds_member_and_role_cannot_be_forced(self):
+        self.login(self.owner)
+        res = self.client.post("/api/memberships/", {"board": self.board.id, "username": "outsider", "role": "owner"})
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(UserBoard.objects.get(board=self.board, user=self.outsider).role, ROLE_MEMBER)
+
+    def test_adding_unknown_or_existing_user_fails(self):
+        self.login(self.owner)
+        unknown = self.client.post("/api/memberships/", {"board": self.board.id, "username": "nobody"})
+        duplicate = self.client.post("/api/memberships/", {"board": self.board.id, "username": "member"})
+        self.assertEqual(unknown.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(duplicate.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_roles_cannot_be_edited(self):
+        self.login(self.member)
+        membership = UserBoard.objects.get(board=self.board, user=self.member)
+        res = self.client.patch(f"/api/memberships/{membership.id}/", {"role": "owner"})
+        self.assertEqual(res.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def test_member_can_leave_but_cannot_remove_others(self):
+        owner_row = UserBoard.objects.get(board=self.board, user=self.owner)
+        member_row = UserBoard.objects.get(board=self.board, user=self.member)
+        self.login(self.member)
+        self.assertEqual(self.client.delete(f"/api/memberships/{owner_row.id}/").status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.delete(f"/api/memberships/{member_row.id}/").status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_owner_removes_member_but_cannot_leave(self):
+        owner_row = UserBoard.objects.get(board=self.board, user=self.owner)
+        member_row = UserBoard.objects.get(board=self.board, user=self.member)
+        self.login(self.owner)
+        self.assertEqual(self.client.delete(f"/api/memberships/{member_row.id}/").status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(self.client.delete(f"/api/memberships/{owner_row.id}/").status_code, status.HTTP_403_FORBIDDEN)
+
+
+class TaskTests(BaseSetup):
+    def test_outsider_cannot_create_task_on_foreign_board(self):
+        self.login(self.outsider)
+        res = self.client.post("/api/tasks/", {"board": self.board.id, "status": self.column.id, "title": "x", "description": "", "position": 1})
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_task_cannot_use_column_from_another_board(self):
+        self.login(self.member)
+        res = self.client.post("/api/tasks/", {"board": self.board.id, "status": self.other_column.id, "title": "x", "description": "", "position": 1})
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_task_cannot_be_moved_to_another_board(self):
+        self.login(self.member)
+        res = self.client.patch(f"/api/tasks/{self.task.id}/", {"board": self.other_board.id})
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        res = self.client.patch(f"/api/tasks/{self.task.id}/", {"status": self.other_column.id})
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_outsider_gets_404_on_foreign_task(self):
+        self.login(self.outsider)
+        self.assertEqual(self.client.get(f"/api/tasks/{self.task.id}/").status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_member_can_create_and_move_task_within_board(self):
+        done = Column.objects.create(board=self.board, name="Done", position=1)
+        self.login(self.member)
+        res = self.client.post("/api/tasks/", {"board": self.board.id, "status": self.column.id, "title": "x", "description": "", "position": 1})
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        res = self.client.patch(f"/api/tasks/{res.data['id']}/", {"status": done.id})
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+
+class ColumnTests(BaseSetup):
+    def test_outsider_cannot_create_column_on_foreign_board(self):
+        self.login(self.outsider)
+        res = self.client.post("/api/columns/", {"board": self.board.id, "name": "Hack", "position": 9})
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_column_cannot_be_moved_to_another_board(self):
+        self.login(self.member)
+        res = self.client.patch(f"/api/columns/{self.column.id}/", {"board": self.other_board.id})
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class BoardTests(BaseSetup):
+    def test_member_cannot_rename_or_delete_board(self):
+        self.login(self.member)
+        self.assertEqual(self.client.patch(f"/api/boards/{self.board.id}/", {"name": "x"}).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.delete(f"/api/boards/{self.board.id}/").status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_owner_can_rename_board(self):
+        self.login(self.owner)
+        self.assertEqual(self.client.patch(f"/api/boards/{self.board.id}/", {"name": "x"}).status_code, status.HTTP_200_OK)
+
+    def test_creator_becomes_owner(self):
+        self.login(self.member)
+        res = self.client.post("/api/boards/", {"name": "Mine", "key": "MIN"})
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(UserBoard.objects.get(board_id=res.data["id"], user=self.member).role, ROLE_OWNER)
+
+
+class AssignmentTests(BaseSetup):
+    def test_assignment_cannot_be_edited(self):
+        assignment = AssignedTask.objects.create(task=self.task, user=self.member)
+        self.login(self.member)
+        res = self.client.patch(f"/api/assignments/{assignment.id}/", {"user": self.owner.id})
+        self.assertEqual(res.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def test_member_cannot_assign_others(self):
+        self.login(self.member)
+        res = self.client.post("/api/assignments/", {"task": self.task.id, "user": self.owner.id})
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_member_can_assign_himself(self):
+        self.login(self.member)
+        res = self.client.post("/api/assignments/", {"task": self.task.id, "user": self.member.id})
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+
+
+class DraftTests(BaseSetup):
+    def test_draft_input_is_limited(self):
+        self.login(self.member)
+        res = self.client.post("/api/tasks/draft/", {"input": "a" * 501})
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+    @patch("boards.views.draft_ticket", return_value={"title": "t", "description": "d", "priority": "MED"})
+    def test_draft_is_rate_limited(self, _mock):
+        self.login(self.member)
+        codes = [self.client.post("/api/tasks/draft/", {"input": "fix login"}).status_code for _ in range(11)]
+        self.assertEqual(codes[:10], [status.HTTP_200_OK] * 10)
+        self.assertEqual(codes[10], status.HTTP_429_TOO_MANY_REQUESTS)
+
+
+class RegisterTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+
+    def test_weak_password_is_rejected(self):
+        res = self.client.post("/api/register/", {"username": "newuser", "password": "123"}, format="json")
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_strong_password_is_accepted(self):
+        res = self.client.post("/api/register/", {"username": "newuser", "password": "c0rrect-Horse-battery"}, format="json")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)

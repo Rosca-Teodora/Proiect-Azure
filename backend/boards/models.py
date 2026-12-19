@@ -45,7 +45,7 @@ class Task(models.Model):
         HIGH = "HIGH", "High"
 
     title = models.CharField(max_length=200)
-    description = models.CharField(max_length=600)
+    description = models.CharField(max_length=600, blank=True)
     created_date = models.DateTimeField(auto_now_add=True)
     last_edited_date = models.DateTimeField(auto_now=True)
     deadline = models.DateTimeField(null=True, blank=True)

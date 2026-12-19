@@ -38,3 +38,5 @@ npm-debug.log*
 .DS_Store
 
 documentatie.md 
+
+*.patch

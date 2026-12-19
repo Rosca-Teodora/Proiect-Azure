@@ -7,20 +7,48 @@ from rest_framework.views import APIView
 from . models import Board, Task, Column, UserBoard, AssignedTask, Comment
 from rest_framework.permissions import AllowAny
 from rest_framework.exceptions import PermissionDenied
-from .permissions import BoardMemberPermission, TaskAndColumnBoardMemberPermission, CommentPermission, AssignmentPermission
+from .permissions import BoardMemberPermission, TaskAndColumnBoardMemberPermission, CommentPermission, AssignmentPermission, MembershipPermission, is_member, is_owner, ROLE_OWNER, ROLE_MEMBER
 from rest_framework.decorators import action
 from rest_framework import status
+from rest_framework.throttling import UserRateThrottle
 from .ai import draft_ticket
+
+DRAFT_INPUT_MAX_LENGTH = 500
+
+
+class DraftRateThrottle(UserRateThrottle):
+    scope = "ai_draft"  # rate set in settings
 
 
 class UserBoardViewSet(viewsets.ModelViewSet):
     serializer_class = UserBoardSerializer
     queryset = UserBoard.objects.all()
+    permission_classes = [MembershipPermission]
+    http_method_names = ["get", "post", "delete", "head", "options"] # roles can't be edited through the api
+
+    def get_queryset(self):
+        qs = UserBoard.objects.filter(board__userboard__user=self.request.user) # only memberships of boards you're in
+        board_id = self.request.query_params.get("board")
+        if board_id is not None:
+            qs = qs.filter(board_id=board_id)
+        return qs
+
+    def perform_create(self, serializer):
+        board = serializer.validated_data["board"]
+        if not is_owner(self.request.user, board):
+            raise PermissionDenied("Only the board owner can add members.")
+        serializer.save(role=ROLE_MEMBER)
+
+    def perform_destroy(self, instance):
+        if instance.role == ROLE_OWNER:
+            raise PermissionDenied("The owner can't leave or be removed from the board.")
+        instance.delete()
 
 class AssignedTaskViewSet(viewsets.ModelViewSet):
     serializer_class = AssignedTaskSerializer
     queryset = AssignedTask.objects.all()
     permission_classes = [AssignmentPermission]
+    http_method_names = ["get", "post", "delete", "head", "options"] # no update: it would skip the checks in perform_create
 
     def get_queryset(self):
         qs = AssignedTask.objects.filter(
@@ -64,7 +92,7 @@ class BoardViewSet(viewsets.ModelViewSet):
     
     def perform_create(self, serializer):
         board = serializer.save()
-        UserBoard.objects.create(board = board, user = self.request.user, role='owner')
+        UserBoard.objects.create(board = board, user = self.request.user, role=ROLE_OWNER)
 
     def get_serializer_class(self): # return diff serializer based on actual request. if details are needed return the columns as well (seperate Detailed serializer) else return flat one
         if self.action == "retrieve":
@@ -80,6 +108,11 @@ class ColumnViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return Column.objects.filter(board__userboard__user = self.request.user) # column -> board -> userboard -> user = current request's user
 
+    def perform_create(self, serializer): # object permissions don't run on POST
+        if not is_member(self.request.user, serializer.validated_data["board"]):
+            raise PermissionDenied("You are not a member of this board.")
+        serializer.save()
+
 class TaskViewSet(viewsets.ModelViewSet):
     serializer_class = TaskSerializer
     queryset = Task.objects.all()
@@ -88,17 +121,27 @@ class TaskViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return Task.objects.filter(board__userboard__user = self.request.user) 
 
+    def perform_create(self, serializer): # object permissions don't run on POST
+        if not is_member(self.request.user, serializer.validated_data["board"]):
+            raise PermissionDenied("You are not a member of this board.")
+        serializer.save()
+
     def get_serializer_class(self): # return diff serializer based on actual request. if details are needed return the columns as well (seperate Detailed serializer) else return flat one
         if self.action == "retrieve":
             return TaskDetailSerializer
         return TaskSerializer
 
-    @action(detail=False, methods=["post"])
+    @action(detail=False, methods=["post"], throttle_classes=[DraftRateThrottle])
     def draft(self, request):
-        user_input = request.data.get("input", "").strip()
+        user_input = str(request.data.get("input", "")).strip()
         if not user_input:
             return Response(
                 {"error": "No input provided"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(user_input) > DRAFT_INPUT_MAX_LENGTH:
+            return Response(
+                {"error": f"Input is too long (max {DRAFT_INPUT_MAX_LENGTH} characters)"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
