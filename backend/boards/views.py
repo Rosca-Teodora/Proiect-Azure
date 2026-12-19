@@ -1,5 +1,6 @@
 from django.shortcuts import render
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.db.models import Case, When, IntegerField, F
 from boards.serializers import BoardSerializer, TaskSerializer, AssignedTaskSerializer, UserBoardSerializer, ColumnSerializer, CreateUserSerializer, BoardDetailSerializer, CommentSerializer, TaskDetailSerializer, MyTaskSerializer
 from rest_framework import viewsets, generics
@@ -43,7 +44,9 @@ class UserBoardViewSet(viewsets.ModelViewSet):
     def perform_destroy(self, instance):
         if instance.role == ROLE_OWNER:
             raise PermissionDenied("The owner can't leave or be removed from the board.")
-        instance.delete()
+        with transaction.atomic(): # a former member keeps no assignments on this board
+            AssignedTask.objects.filter(user=instance.user, task__board=instance.board).delete()
+            instance.delete()
 
 class AssignedTaskViewSet(viewsets.ModelViewSet):
     serializer_class = AssignedTaskSerializer

@@ -79,6 +79,24 @@ class MembershipTests(BaseSetup):
         self.assertEqual(self.client.delete(f"/api/memberships/{owner_row.id}/").status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(self.client.delete(f"/api/memberships/{member_row.id}/").status_code, status.HTTP_204_NO_CONTENT)
 
+    def test_removed_member_loses_assignments_on_that_board_only(self):
+        UserBoard.objects.create(board=self.other_board, user=self.member, role=ROLE_MEMBER)
+        other_task = Task.objects.create(board=self.other_board, status=self.other_column, title="O", description="", position=0)
+        AssignedTask.objects.create(task=self.task, user=self.member)
+        AssignedTask.objects.create(task=other_task, user=self.member)
+        self.login(self.owner)
+        row = UserBoard.objects.get(board=self.board, user=self.member)
+        self.assertEqual(self.client.delete(f"/api/memberships/{row.id}/").status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(AssignedTask.objects.filter(task=self.task, user=self.member).exists())
+        self.assertTrue(AssignedTask.objects.filter(task=other_task, user=self.member).exists())
+
+    def test_leaving_removes_own_assignments(self):
+        AssignedTask.objects.create(task=self.task, user=self.member)
+        self.login(self.member)
+        row = UserBoard.objects.get(board=self.board, user=self.member)
+        self.client.delete(f"/api/memberships/{row.id}/")
+        self.assertFalse(AssignedTask.objects.filter(task=self.task, user=self.member).exists())
+
     def test_owner_removes_member_but_cannot_leave(self):
         owner_row = UserBoard.objects.get(board=self.board, user=self.owner)
         member_row = UserBoard.objects.get(board=self.board, user=self.member)
