@@ -79,15 +79,25 @@ class UserBoardSerializer(serializers.ModelSerializer):
 class BoardMemberSerializer(serializers.ModelSerializer):
     id = serializers.IntegerField(read_only=True, source="user.id")
     username = serializers.CharField(read_only=True, source="user.username")
+    membership_id = serializers.IntegerField(read_only=True, source="pk") # needed to remove a member / leave the board
 
     class Meta:
         model = UserBoard
-        fields = ["id", "username", "role"]
+        fields = ["id", "membership_id", "username", "role"]
 
 class BoardSerializer(serializers.ModelSerializer):
+    role = serializers.SerializerMethodField() # the current user's role on this board
+
     class Meta:
         model = Board 
         fields = '__all__'
+
+    def get_role(self, obj):
+        request = self.context.get("request")
+        if request is None:
+            return None
+        membership = UserBoard.objects.filter(board=obj, user=request.user).first()
+        return membership.role if membership else None
 
 class BoardDetailSerializer(serializers.ModelSerializer):
     members = BoardMemberSerializer(many=True, read_only=True, source="userboard_set")
@@ -124,6 +134,22 @@ class CommentSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         validated_data.pop("task", None)
         return super().update(instance, validated_data)
+
+
+class MyTaskSerializer(serializers.ModelSerializer):
+    # flat task row for the home page, with enough board/column info to link to it
+    key = serializers.SerializerMethodField()
+    board_key = serializers.CharField(source="board.key", read_only=True)
+    board_name = serializers.CharField(source="board.name", read_only=True)
+    status_name = serializers.CharField(source="status.name", read_only=True)
+
+    class Meta:
+        model = Task
+        fields = ["id", "key", "title", "priority", "deadline", "board", "board_key", "board_name", "status", "status_name"]
+        read_only_fields = fields
+
+    def get_key(self, obj):
+        return f"{obj.board.key}-{obj.number}"
 
 
 class TaskDetailSerializer(serializers.ModelSerializer):

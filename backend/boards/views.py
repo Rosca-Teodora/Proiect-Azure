@@ -1,11 +1,12 @@
 from django.shortcuts import render
 from django.contrib.auth import get_user_model
-from boards.serializers import BoardSerializer, TaskSerializer, AssignedTaskSerializer, UserBoardSerializer, ColumnSerializer, CreateUserSerializer, BoardDetailSerializer, CommentSerializer, TaskDetailSerializer
+from django.db.models import Case, When, IntegerField, F
+from boards.serializers import BoardSerializer, TaskSerializer, AssignedTaskSerializer, UserBoardSerializer, ColumnSerializer, CreateUserSerializer, BoardDetailSerializer, CommentSerializer, TaskDetailSerializer, MyTaskSerializer
 from rest_framework import viewsets, generics
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from . models import Board, Task, Column, UserBoard, AssignedTask, Comment
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.exceptions import PermissionDenied
 from .permissions import BoardMemberPermission, TaskAndColumnBoardMemberPermission, CommentPermission, AssignmentPermission, MembershipPermission, is_member, is_owner, ROLE_OWNER, ROLE_MEMBER
 from rest_framework.decorators import action
@@ -130,6 +131,22 @@ class TaskViewSet(viewsets.ModelViewSet):
         if self.action == "retrieve":
             return TaskDetailSerializer
         return TaskSerializer
+
+    @action(detail=False, methods=["get"], url_path="assigned-to-me", permission_classes=[IsAuthenticated])
+    def assigned_to_me(self, request):
+        # tasks assigned to me, only from boards i'm still a member of
+        priority_rank = Case(
+            When(priority=Task.Priority.HIGH, then=0),
+            When(priority=Task.Priority.MED, then=1),
+            default=2,
+            output_field=IntegerField(),
+        )
+        tasks = (
+            Task.objects.filter(assignments__user=request.user, board__userboard__user=request.user)
+            .select_related("board", "status")
+            .order_by(F("deadline").asc(nulls_last=True), priority_rank, "board__key", "number")
+        )
+        return Response(MyTaskSerializer(tasks, many=True).data)
 
     @action(detail=False, methods=["post"], throttle_classes=[DraftRateThrottle])
     def draft(self, request):

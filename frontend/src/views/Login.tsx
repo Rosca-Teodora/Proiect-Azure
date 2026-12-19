@@ -12,7 +12,7 @@ function Login() {
     const navigate = useNavigate();
 
     if (authenticated) {
-        return <Navigate to="/boards" replace />;
+        return <Navigate to="/home" replace />;
     }
 
     async function handleSubmit(e: React.FormEvent) {
@@ -21,7 +21,7 @@ function Login() {
         setSubmitting(true);
         try {
             await login(username.trim(), password);
-            navigate("/boards");
+            navigate("/home");
         } catch (err) {
             setError(err instanceof Error ? err.message : "Login failed");
         } finally {

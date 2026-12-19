@@ -6,6 +6,7 @@ import Login from "./views/Login";
 import NavBar from "./components/NavBar";
 import ProtectedRoute from "./ProtectedRoute";
 import Register from "./views/Register";
+import Home from "./views/Home";
 
 function Layout() {
   return (
@@ -20,10 +21,11 @@ function App() {
   return (
     <Routes>
       <Route element={<Layout />}>
-        <Route index element={<Navigate to="/login" replace />} />
+        <Route index element={<Navigate to="/home" replace />} />
 
         <Route path="login" element={<Login />} />
         <Route path="register" element={<Register />} />
+        <Route path="home" element={<ProtectedRoute><Home /></ProtectedRoute>} />
         <Route path="boards" element={<ProtectedRoute><BoardList /></ProtectedRoute>} />
         <Route path="boards/:boardId" element={<ProtectedRoute><BoardDetails /></ProtectedRoute>} />
         <Route path="boards/:boardId/tasks/:taskId" element={<ProtectedRoute><TaskDetail /></ProtectedRoute>} />

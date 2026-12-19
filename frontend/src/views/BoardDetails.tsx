@@ -14,6 +14,7 @@ import DraftTask from "./DraftTask";
 import CreateTaskForm from "./CreateTaskForm";
 import PriorityTag from "../components/PriorityTag";
 import MemberAvatars from "../components/MemberAvatars";
+import MembersPanel from "../components/MembersPanel";
 import { toneFor, initialsFor } from "../components/avatar";
 import { useAuth } from "../AuthContext";
 
@@ -184,6 +185,7 @@ function BoardDetailPage() {
     const [boardName, setBoardName] = useState("");
     const [boardKey, setBoardKey] = useState("");
     const [actionError, setActionError] = useState<string | null>(null);
+    const [showMembers, setShowMembers] = useState(false);
     const { user } = useAuth();
 
     function refetchBoard() {
@@ -337,9 +339,29 @@ function BoardDetailPage() {
         )}
         </div>
         {!editingBoard && (
-            <div className="mt-3.5">
+            <div className="mt-3.5 flex items-center gap-3">
                 <h2 className="sr-only">Board members</h2>
                 <MemberAvatars members={board.members} />
+                <button
+                    className="btn btn-sm btn-ghost"
+                    aria-expanded={showMembers}
+                    onClick={() => setShowMembers((open) => !open)}
+                >
+                    {isOwner ? "Manage members" : "Members"}
+                </button>
+            </div>
+        )}
+        {showMembers && !editingBoard && (
+            <div className="mt-3 max-w-md">
+            <MembersPanel
+                boardId={board.id}
+                members={board.members}
+                currentUsername={user?.username}
+                isOwner={isOwner}
+                onChanged={refetchBoard}
+                onLeft={() => navigate("/home")}
+                onClose={() => setShowMembers(false)}
+            />
             </div>
         )}
         {actionError && <p className="field-error mt-2">{actionError}</p>}

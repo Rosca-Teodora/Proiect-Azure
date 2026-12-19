@@ -15,11 +15,22 @@ function NavBar() {
         <nav className="sticky top-0 z-40 border-b border-line bg-surface/85 backdrop-blur">
             <div className="mx-auto flex h-14 max-w-[1400px] items-center gap-4 px-8">
                 <Link
-                    to={authenticated ? "/boards" : "/login"}
+                    to={authenticated ? "/home" : "/login"}
                     className="rounded-control text-body font-semibold tracking-[-0.02em] text-ink focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent"
                 >
                     mini<span className="text-accent">jira</span>
                 </Link>
+
+                {authenticated && (
+                    <NavLink
+                        to="/home"
+                        className={({ isActive }) =>
+                            `btn btn-sm ${isActive ? "bg-accent-soft text-accent" : "btn-ghost"}`
+                        }
+                    >
+                        Home
+                    </NavLink>
+                )}
 
                 {authenticated && (
                     <NavLink

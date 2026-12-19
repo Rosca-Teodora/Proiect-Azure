@@ -12,7 +12,7 @@ function Register() {
     const navigate = useNavigate();
 
     if (authenticated) {
-        return <Navigate to="/boards" replace />;
+        return <Navigate to="/home" replace />;
     }
 
     async function handleSubmit(e: React.FormEvent) {
@@ -28,7 +28,7 @@ function Register() {
         } 
         try {
             await login(username.trim(), password);
-            navigate("/boards");
+            navigate("/home");
         }
         catch {
             navigate("/login", {state: { message: "Account created succesfuly"}});

@@ -145,6 +145,15 @@ export async function createComment(comment: CreateCommentInput): Promise<void>{
     if (!res.ok) throw new Error(`Could not post comment: ${res.status}`);
 }
 
+// the owner adds a member by exact username; shows the backend's message on failure
+export async function addMember(boardId: number, username: string): Promise<void> {
+    const res = await post("/memberships/", { board: boardId, username });
+    if (res.ok) return;
+    const data = await res.json().catch(() => null);
+    const message = data?.username?.[0] ?? data?.detail ?? `Could not add member: ${res.status}`;
+    throw new Error(message);
+}
+
 export type Priority = "LOW" | "MED" | "HIGH";
 
 export type DraftResult = {
@@ -166,6 +175,7 @@ export type Board = {
     id: number;
     key: string;
     name: string;
+    role: string | null; // my role on this board
 };
 
 export type Task = {
@@ -185,9 +195,23 @@ export type Column = {
 
 export type BoardMember = {
     id: number;
+    membership_id: number; // used to remove a member / leave the board
     username: string;
     role: string;
 }
+
+export type MyTask = {
+    id: number;
+    key: string;
+    title: string;
+    priority: Priority;
+    deadline: string | null;
+    board: number;
+    board_key: string;
+    board_name: string;
+    status: number;
+    status_name: string;
+};
 
 export type CurrentUser = {
     id: number;
@@ -263,6 +287,10 @@ export function getAssignments(taskId: number): Promise<Assignment[]> {
     return request(`/assignments/?task=${taskId}`);
 }
 
+export function getMyAssignedTasks(): Promise<MyTask[]> {
+    return request("/tasks/assigned-to-me/");
+}
+
 // helper to handle both delete and patch (both post requests)
 async function mutate(path: string, method: string, body?: unknown) {
   const send = () => {
@@ -307,6 +335,11 @@ export async function deleteComment(id: number): Promise<void> {
 
 export async function deleteAssignment(id: number): Promise<void> {
     await mutate(`/assignments/${id}/`, "DELETE");
+}
+
+// owner removes a member, or a member leaves the board
+export async function removeMembership(id: number): Promise<void> {
+    await mutate(`/memberships/${id}/`, "DELETE");
 }
 
 export async function createAssignment(taskId: number, userId: number): Promise<Assignment> {

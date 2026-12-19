@@ -1,7 +1,9 @@
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -161,6 +163,65 @@ class AssignmentTests(BaseSetup):
         self.login(self.member)
         res = self.client.post("/api/assignments/", {"task": self.task.id, "user": self.member.id})
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+
+
+class BoardRoleTests(BaseSetup):
+    def test_board_list_shows_my_role(self):
+        UserBoard.objects.create(board=self.other_board, user=self.member, role=ROLE_MEMBER)
+        self.login(self.member)
+        roles = {b["id"]: b["role"] for b in self.client.get("/api/boards/").data}
+        self.assertEqual(roles, {self.board.id: ROLE_MEMBER, self.other_board.id: ROLE_MEMBER})
+        self.login(self.owner)
+        self.assertEqual(self.client.get("/api/boards/").data[0]["role"], ROLE_OWNER)
+
+    def test_board_details_expose_membership_id_for_removal(self):
+        self.login(self.owner)
+        members = self.client.get(f"/api/boards/{self.board.id}/").data["members"]
+        member = next(m for m in members if m["username"] == "member")
+        self.assertEqual(member["membership_id"], UserBoard.objects.get(board=self.board, user=self.member).id)
+        res = self.client.delete(f"/api/memberships/{member['membership_id']}/")
+        self.assertEqual(res.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(UserBoard.objects.filter(board=self.board, user=self.member).exists())
+
+
+class AssignedToMeTests(BaseSetup):
+    url = "/api/tasks/assigned-to-me/"
+
+    def setUp(self):
+        super().setUp()
+        self.other_task = Task.objects.create(board=self.board, status=self.column, title="Other", description="", position=1)
+        AssignedTask.objects.create(task=self.task, user=self.member)
+        AssignedTask.objects.create(task=self.other_task, user=self.owner)
+
+    def test_requires_authentication(self):
+        self.assertEqual(self.client.get(self.url).status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_only_my_assignments_are_listed(self):
+        self.login(self.member)
+        res = self.client.get(self.url)
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual([t["id"] for t in res.data], [self.task.id])
+        self.assertEqual(res.data[0]["key"], "ALP-1")
+        self.assertEqual(res.data[0]["status_name"], "To do")
+
+    def test_tasks_disappear_after_leaving_the_board(self):
+        UserBoard.objects.filter(board=self.board, user=self.member).delete()
+        self.login(self.member)
+        self.assertEqual(self.client.get(self.url).data, [])
+
+    def test_outsider_sees_nothing(self):
+        self.login(self.outsider)
+        self.assertEqual(self.client.get(self.url).data, [])
+
+    def test_sorted_by_deadline_then_priority(self):
+        high = Task.objects.create(board=self.board, status=self.column, title="H", description="", position=2, priority=Task.Priority.HIGH)
+        soon = Task.objects.create(board=self.board, status=self.column, title="S", description="", position=3,
+                                   priority=Task.Priority.LOW, deadline=timezone.now() + timedelta(days=1))
+        for t in (high, soon):
+            AssignedTask.objects.create(task=t, user=self.member)
+        self.login(self.member)
+        ids = [t["id"] for t in self.client.get(self.url).data]
+        self.assertEqual(ids, [soon.id, high.id, self.task.id])  # deadline first, then high before medium
 
 
 class DraftTests(BaseSetup):
