@@ -86,7 +86,7 @@ class AssignedTaskViewSet(viewsets.ModelViewSet):
 class BoardViewSet(viewsets.ModelViewSet):
     serializer_class = BoardSerializer
     queryset = Board.objects.all()
-    permission_classes = [BoardMemberPermission]
+    permission_classes = [IsAuthenticated, BoardMemberPermission] # setting permission_classes replaces the default, so keep IsAuthenticated
 
     def get_queryset(self):
         return Board.objects.filter(userboard__user = self.request.user) # double underscore lookup "__" de la Board la UserBoard la user
@@ -104,7 +104,7 @@ class BoardViewSet(viewsets.ModelViewSet):
 class ColumnViewSet(viewsets.ModelViewSet):
     serializer_class = ColumnSerializer
     queryset = Column.objects.all()
-    permission_classes = [TaskAndColumnBoardMemberPermission]
+    permission_classes = [IsAuthenticated, TaskAndColumnBoardMemberPermission]
     
     def get_queryset(self):
         return Column.objects.filter(board__userboard__user = self.request.user) # column -> board -> userboard -> user = current request's user
@@ -117,7 +117,7 @@ class ColumnViewSet(viewsets.ModelViewSet):
 class TaskViewSet(viewsets.ModelViewSet):
     serializer_class = TaskSerializer
     queryset = Task.objects.all()
-    permission_classes = [TaskAndColumnBoardMemberPermission]
+    permission_classes = [IsAuthenticated, TaskAndColumnBoardMemberPermission]
     
     def get_queryset(self):
         return Task.objects.filter(board__userboard__user = self.request.user) 

@@ -388,8 +388,9 @@ function BoardDetailPage() {
         )}
         </header>
 
-        <div className="overflow-x-auto pb-8">
-        <div className="mx-auto flex min-w-max max-w-[1240px] items-start gap-4 px-10">
+        {/* left padding matches the header's edge (max-w 1240 + px-10), so wide boards still line up and scroll right */}
+        <div className="overflow-x-auto pb-8 pl-[max(2.5rem,calc((100%_-_1240px)/2_+_2.5rem))]">
+        <div className="flex w-max items-start gap-4 pr-10">
             {board.columns.map((column) => (
             <ColumnCard
                 key={column.id}

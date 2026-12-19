@@ -224,6 +224,13 @@ class AssignedToMeTests(BaseSetup):
         self.assertEqual(ids, [soon.id, high.id, self.task.id])  # deadline first, then high before medium
 
 
+class AnonymousAccessTests(BaseSetup):
+    def test_anonymous_requests_get_401_not_500(self):
+        for url in ("/api/boards/", "/api/columns/", "/api/tasks/", f"/api/boards/{self.board.id}/"):
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, status.HTTP_401_UNAUTHORIZED)
+
+
 class DraftTests(BaseSetup):
     def test_draft_input_is_limited(self):
         self.login(self.member)
