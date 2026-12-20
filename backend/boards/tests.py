@@ -7,7 +7,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import Board, UserBoard, Column, Task, AssignedTask, Notification
+from .models import Board, UserBoard, Column, Task, AssignedTask, Notification, BoardInvitation
 from .permissions import ROLE_OWNER, ROLE_MEMBER
 
 User = get_user_model()
@@ -42,29 +42,12 @@ class MembershipTests(BaseSetup):
         boards = {m["board"] for m in res.data}
         self.assertNotIn(self.board.id, boards)
 
-    def test_outsider_cannot_add_himself_to_a_board(self):
-        self.login(self.outsider)
+    def test_members_cannot_be_added_directly(self):
+        # members join only by accepting an invitation
+        self.login(self.owner)
         res = self.client.post("/api/memberships/", {"board": self.board.id, "username": "outsider"})
-        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
         self.assertFalse(UserBoard.objects.filter(board=self.board, user=self.outsider).exists())
-
-    def test_member_cannot_add_others(self):
-        self.login(self.member)
-        res = self.client.post("/api/memberships/", {"board": self.board.id, "username": "outsider"})
-        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
-
-    def test_owner_adds_member_and_role_cannot_be_forced(self):
-        self.login(self.owner)
-        res = self.client.post("/api/memberships/", {"board": self.board.id, "username": "outsider", "role": "owner"})
-        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(UserBoard.objects.get(board=self.board, user=self.outsider).role, ROLE_MEMBER)
-
-    def test_adding_unknown_or_existing_user_fails(self):
-        self.login(self.owner)
-        unknown = self.client.post("/api/memberships/", {"board": self.board.id, "username": "nobody"})
-        duplicate = self.client.post("/api/memberships/", {"board": self.board.id, "username": "member"})
-        self.assertEqual(unknown.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(duplicate.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_roles_cannot_be_edited(self):
         self.login(self.member)
@@ -333,12 +316,20 @@ class NotificationTests(BaseSetup):
         self.assertEqual(item["link"], f"/boards/{self.board.id}/tasks/{self.task.id}#comment-{res.data['id']}")
         self.assertEqual(item["detail"], "please check the logs")
 
-    def test_adding_a_member_notifies_them(self):
+    def test_failed_notification_rolls_back_the_assignment(self):
         self.login(self.owner)
-        self.client.post("/api/memberships/", {"board": self.board.id, "username": "outsider"})
-        self.assertEqual(self.inbox(self.outsider), [Notification.Kind.ADDED_TO_BOARD])
-        self.login(self.outsider)
-        self.assertEqual(self.client.get(self.url).data[0]["link"], f"/boards/{self.board.id}")
+        with patch("boards.views.notify", side_effect=RuntimeError("db down")):
+            with self.assertRaises(RuntimeError):
+                self.client.post("/api/assignments/", {"task": self.task.id, "user": self.member.id})
+        self.assertFalse(AssignedTask.objects.filter(task=self.task, user=self.member).exists())
+
+    def test_failed_notification_rolls_back_the_comment(self):
+        AssignedTask.objects.create(task=self.task, user=self.member)
+        self.login(self.owner)
+        with patch("boards.views.notify", side_effect=RuntimeError("db down")):
+            with self.assertRaises(RuntimeError):
+                self.client.post("/api/comments/", {"task": self.task.id, "text": "hi"})
+        self.assertFalse(self.task.comment_set.exists())
 
     def test_users_see_and_mark_only_their_own(self):
         mine = Notification.objects.create(recipient=self.member, actor=self.owner, kind=Notification.Kind.ASSIGNED, board=self.board, task=self.task)
@@ -371,6 +362,89 @@ class NotificationTests(BaseSetup):
         row = UserBoard.objects.get(board=self.board, user=self.member)
         self.client.delete(f"/api/memberships/{row.id}/")
         self.assertEqual(Notification.objects.filter(recipient=self.member).count(), 0)
+
+
+class InvitationTests(BaseSetup):
+    url = "/api/invitations/"
+
+    def invite(self, username="outsider", by=None):
+        self.login(by or self.owner)
+        return self.client.post(self.url, {"board": self.board.id, "username": username})
+
+    def test_owner_invites_and_the_user_is_notified_but_not_a_member_yet(self):
+        res = self.invite()
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data["status"], BoardInvitation.Status.PENDING)
+        self.assertFalse(UserBoard.objects.filter(board=self.board, user=self.outsider).exists())
+        self.login(self.outsider)
+        note = self.client.get("/api/notifications/").data[0]
+        self.assertEqual(note["message"], "owner wants to add you to Alpha")
+        self.assertEqual(note["invitation_status"], BoardInvitation.Status.PENDING)
+        self.assertIsNone(note["link"]) # board isn't visible before accepting
+        self.assertEqual(self.client.get(f"/api/boards/{self.board.id}/").status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_only_the_owner_can_invite(self):
+        self.assertEqual(self.invite(by=self.member).status_code, status.HTTP_403_FORBIDDEN)
+        self.login(self.outsider)
+        res = self.client.post(self.url, {"board": self.board.id, "username": "outsider"}) # can't invite himself in
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(BoardInvitation.objects.exists())
+
+    def test_unknown_member_or_already_invited_user_is_rejected(self):
+        self.assertEqual(self.invite("nobody").status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self.invite("member").status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self.invite().status_code, status.HTTP_201_CREATED)
+        self.assertEqual(self.invite().status_code, status.HTTP_400_BAD_REQUEST) # duplicate pending
+
+    def test_accepting_creates_a_member_and_notifies_the_owner(self):
+        invitation_id = self.invite().data["id"]
+        self.login(self.outsider)
+        res = self.client.post(f"{self.url}{invitation_id}/accept/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(UserBoard.objects.get(board=self.board, user=self.outsider).role, ROLE_MEMBER)
+        self.assertEqual(self.client.get(f"/api/boards/{self.board.id}/").status_code, status.HTTP_200_OK)
+        self.assertTrue(Notification.objects.get(recipient=self.outsider, invitation_id=invitation_id).read)
+        joined = Notification.objects.get(recipient=self.owner)
+        self.assertEqual(joined.kind, Notification.Kind.INVITE_ACCEPTED)
+
+    def test_declining_creates_no_membership(self):
+        invitation_id = self.invite().data["id"]
+        self.login(self.outsider)
+        self.assertEqual(self.client.post(f"{self.url}{invitation_id}/decline/").status_code, status.HTTP_200_OK)
+        self.assertFalse(UserBoard.objects.filter(board=self.board, user=self.outsider).exists())
+        self.assertFalse(Notification.objects.filter(recipient=self.owner).exists())
+        self.assertEqual(self.invite().status_code, status.HTTP_201_CREATED) # can be invited again later
+
+    def test_only_the_invited_user_can_answer(self):
+        invitation_id = self.invite().data["id"]
+        self.login(self.owner)
+        self.assertEqual(self.client.post(f"{self.url}{invitation_id}/accept/").status_code, status.HTTP_403_FORBIDDEN)
+        self.login(self.member) # can't even see it
+        self.assertEqual(self.client.post(f"{self.url}{invitation_id}/accept/").status_code, status.HTTP_404_NOT_FOUND)
+        self.assertFalse(UserBoard.objects.filter(board=self.board, user=self.outsider).exists())
+
+    def test_answered_invitation_cannot_be_answered_again(self):
+        invitation_id = self.invite().data["id"]
+        self.login(self.outsider)
+        self.client.post(f"{self.url}{invitation_id}/decline/")
+        self.assertEqual(self.client.post(f"{self.url}{invitation_id}/accept/").status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(UserBoard.objects.filter(board=self.board, user=self.outsider).exists())
+
+    def test_owner_cancels_and_the_invite_notification_disappears(self):
+        invitation_id = self.invite().data["id"]
+        self.assertEqual(self.client.post(f"{self.url}{invitation_id}/cancel/").status_code, status.HTTP_200_OK)
+        self.assertFalse(Notification.objects.filter(recipient=self.outsider).exists())
+        self.login(self.outsider)
+        self.assertEqual(self.client.post(f"{self.url}{invitation_id}/accept/").status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_list_shows_received_and_sent_on_owned_boards_only(self):
+        invitation_id = self.invite().data["id"]
+        self.login(self.outsider)
+        self.assertEqual([i["id"] for i in self.client.get(self.url).data], [invitation_id])
+        self.login(self.owner)
+        self.assertEqual([i["id"] for i in self.client.get(f"{self.url}?board={self.board.id}&status=pending").data], [invitation_id])
+        self.login(self.member)
+        self.assertEqual(self.client.get(self.url).data, [])
 
 
 class DraftTests(BaseSetup):

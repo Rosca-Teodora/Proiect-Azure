@@ -1,12 +1,13 @@
 from django.shortcuts import render
 from django.contrib.auth import get_user_model
 from django.db import transaction
-from django.db.models import Case, When, IntegerField, F
-from boards.serializers import BoardSerializer, TaskSerializer, AssignedTaskSerializer, UserBoardSerializer, ColumnSerializer, CreateUserSerializer, BoardDetailSerializer, CommentSerializer, TaskDetailSerializer, MyTaskSerializer, NotificationSerializer
+from django.db.models import Case, When, IntegerField, F, Q
+from django.utils import timezone
+from boards.serializers import BoardSerializer, TaskSerializer, AssignedTaskSerializer, UserBoardSerializer, ColumnSerializer, CreateUserSerializer, BoardDetailSerializer, CommentSerializer, TaskDetailSerializer, MyTaskSerializer, NotificationSerializer, BoardInvitationSerializer
 from rest_framework import viewsets, generics, mixins
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from . models import Board, Task, Column, UserBoard, AssignedTask, Comment, Notification
+from . models import Board, Task, Column, UserBoard, AssignedTask, Comment, Notification, BoardInvitation
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from .permissions import BoardMemberPermission, ColumnPermission, TaskPermission, CommentPermission, AssignmentPermission, MembershipPermission, is_member, is_owner, ROLE_OWNER, ROLE_MEMBER
@@ -27,7 +28,7 @@ class UserBoardViewSet(viewsets.ModelViewSet):
     serializer_class = UserBoardSerializer
     queryset = UserBoard.objects.all()
     permission_classes = [MembershipPermission]
-    http_method_names = ["get", "post", "delete", "head", "options"] # roles can't be edited through the api
+    http_method_names = ["get", "delete", "head", "options"] # no create (members join through invitations), no role edits
 
     def get_queryset(self):
         qs = UserBoard.objects.filter(board__userboard__user=self.request.user) # only memberships of boards you're in
@@ -35,13 +36,6 @@ class UserBoardViewSet(viewsets.ModelViewSet):
         if board_id is not None:
             qs = qs.filter(board_id=board_id)
         return qs
-
-    def perform_create(self, serializer):
-        board = serializer.validated_data["board"]
-        if not is_owner(self.request.user, board):
-            raise PermissionDenied("Only the board owner can add members.")
-        membership = serializer.save(role=ROLE_MEMBER)
-        notify(Notification.Kind.ADDED_TO_BOARD, self.request.user, board, [membership.user])
 
     def perform_destroy(self, instance):
         if instance.role == ROLE_OWNER:
@@ -87,8 +81,9 @@ class AssignedTaskViewSet(viewsets.ModelViewSet):
         if not target_is_member:
             raise PermissionDenied("That user is not a member of this board.")
 
-        serializer.save()
-        notify(Notification.Kind.ASSIGNED, requester, task.board, [target_user], task=task) # self-assigning notifies no one
+        with transaction.atomic(): # the assignment and its notification are saved together or not at all
+            serializer.save()
+            notify(Notification.Kind.ASSIGNED, requester, task.board, [target_user], task=task) # self-assigning notifies no one
 
 class BoardViewSet(viewsets.ModelViewSet):
     serializer_class = BoardSerializer
@@ -216,9 +211,10 @@ class CommentViewSet(viewsets.ModelViewSet):
         ).exists()
         if not is_member:
             raise PermissionDenied("You are not a member of this board")
-        comment = serializer.save(user=self.request.user)
-        assignees = [a.user for a in task.assignments.select_related("user")]
-        notify(Notification.Kind.COMMENT, self.request.user, task.board, assignees, task=task, comment=comment)
+        with transaction.atomic(): # the comment and its notifications are saved together or not at all
+            comment = serializer.save(user=self.request.user)
+            assignees = [a.user for a in task.assignments.select_related("user")]
+            notify(Notification.Kind.COMMENT, self.request.user, task.board, assignees, task=task, comment=comment)
 
 
 class NotificationViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
@@ -249,3 +245,71 @@ class NotificationViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     def read_all(self, request):
         updated = self.get_queryset().filter(read=False).update(read=True)
         return Response({"updated": updated})
+
+
+class BoardInvitationViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, viewsets.GenericViewSet):
+    # owner invites -> invited user accepts (membership created) or declines; owner can cancel while pending
+    serializer_class = BoardInvitationSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+        owned_boards = UserBoard.objects.filter(user=user, role=ROLE_OWNER).values("board")
+        qs = (
+            BoardInvitation.objects.filter(Q(invited_user=user) | Q(board__in=owned_boards)) # received, or sent on my boards
+            .select_related("board", "invited_user", "invited_by")
+        )
+        board_id = self.request.query_params.get("board")
+        if board_id is not None:
+            qs = qs.filter(board_id=board_id)
+        status_filter = self.request.query_params.get("status")
+        if status_filter is not None:
+            qs = qs.filter(status=status_filter.upper())
+        return qs
+
+    def perform_create(self, serializer):
+        board = serializer.validated_data["board"]
+        if not is_owner(self.request.user, board):
+            raise PermissionDenied("Only the board owner can invite members.")
+        with transaction.atomic():
+            invitation = serializer.save(invited_by=self.request.user)
+            notify(Notification.Kind.BOARD_INVITE, self.request.user, board, [invitation.invited_user], invitation=invitation)
+
+    def _close(self, request, pk, new_status, allowed):
+        # moves a pending invitation to its final status; locked so two answers can't both win
+        with transaction.atomic():
+            invitation = BoardInvitation.objects.select_for_update().get(pk=self.get_object().pk)
+            if not allowed(invitation):
+                raise PermissionDenied("You can't do that with this invitation.")
+            if invitation.status != BoardInvitation.Status.PENDING:
+                raise ValidationError({"detail": "This invitation is no longer pending."})
+            invitation.status = new_status
+            invitation.answered_date = timezone.now()
+            invitation.save(update_fields=["status", "answered_date"])
+            return invitation
+
+    @action(detail=True, methods=["post"])
+    def accept(self, request, pk=None):
+        is_invited = lambda inv: inv.invited_user_id == request.user.id
+        with transaction.atomic():
+            invitation = self._close(request, pk, BoardInvitation.Status.ACCEPTED, is_invited)
+            UserBoard.objects.get_or_create(board=invitation.board, user=request.user, defaults={"role": ROLE_MEMBER})
+            Notification.objects.filter(invitation=invitation, recipient=request.user).update(read=True)
+            if invitation.invited_by is not None:
+                notify(Notification.Kind.INVITE_ACCEPTED, request.user, invitation.board, [invitation.invited_by])
+        return Response(self.get_serializer(invitation).data)
+
+    @action(detail=True, methods=["post"])
+    def decline(self, request, pk=None):
+        is_invited = lambda inv: inv.invited_user_id == request.user.id
+        invitation = self._close(request, pk, BoardInvitation.Status.DECLINED, is_invited)
+        Notification.objects.filter(invitation=invitation, recipient=request.user).update(read=True)
+        return Response(self.get_serializer(invitation).data)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        owns_board = lambda inv: is_owner(request.user, inv.board)
+        with transaction.atomic():
+            invitation = self._close(request, pk, BoardInvitation.Status.CANCELLED, owns_board)
+            Notification.objects.filter(invitation=invitation, kind=Notification.Kind.BOARD_INVITE).delete() # nothing left to answer
+        return Response(self.get_serializer(invitation).data)

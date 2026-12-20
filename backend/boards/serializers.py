@@ -1,6 +1,6 @@
 # lifesaver: https://www.django-rest-framework.org/api-guide/serializers/#modelserializer
 from rest_framework import serializers
-from .models import Board, UserBoard, Column, Task, AssignedTask, Comment, Notification
+from .models import Board, UserBoard, Column, Task, AssignedTask, Comment, Notification, BoardInvitation
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 
@@ -58,22 +58,40 @@ class ColumnSerializer(serializers.ModelSerializer):
 
 
 class UserBoardSerializer(serializers.ModelSerializer):
-    # the owner adds someone by their exact username (no partial search, so users can't be enumerated)
-    username = serializers.CharField(write_only=True)
+    # read-only: members join through invitations
     member = serializers.CharField(source="user.username", read_only=True)
 
     class Meta:
         model = UserBoard
-        fields = ["id", "board", "user", "username", "member", "role"]
-        read_only_fields = ["id", "user", "role"]
+        fields = ["id", "board", "user", "member", "role"]
+        read_only_fields = fields
+
+
+class BoardInvitationSerializer(serializers.ModelSerializer):
+    # the owner invites someone by their exact username (no partial search, so users can't be enumerated)
+    username = serializers.CharField(write_only=True)
+    invited_username = serializers.CharField(source="invited_user.username", read_only=True)
+    invited_by_username = serializers.SerializerMethodField()
+    board_name = serializers.CharField(source="board.name", read_only=True)
+
+    class Meta:
+        model = BoardInvitation
+        fields = ["id", "board", "board_name", "username", "invited_username", "invited_by_username", "status", "created_date", "answered_date"]
+        read_only_fields = ["id", "status", "created_date", "answered_date"]
+
+    def get_invited_by_username(self, obj):
+        return obj.invited_by.username if obj.invited_by else None
 
     def validate(self, attrs):
         try:
-            attrs["user"] = get_user_model().objects.get(username=attrs.pop("username"))
+            attrs["invited_user"] = get_user_model().objects.get(username=attrs.pop("username"))
         except get_user_model().DoesNotExist:
             raise serializers.ValidationError({"username": "No user with that username."})
-        if UserBoard.objects.filter(board=attrs["board"], user=attrs["user"]).exists():
+        board, user = attrs["board"], attrs["invited_user"]
+        if UserBoard.objects.filter(board=board, user=user).exists():
             raise serializers.ValidationError({"username": "That user is already a member of this board."})
+        if BoardInvitation.objects.filter(board=board, invited_user=user, status=BoardInvitation.Status.PENDING).exists():
+            raise serializers.ValidationError({"username": "That user already has a pending invitation to this board."})
         return attrs
 
 class BoardMemberSerializer(serializers.ModelSerializer):
@@ -178,8 +196,11 @@ class NotificationSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Notification
-        fields = ["id", "kind", "read", "created_date", "actor_username", "board", "task", "comment", "message", "detail", "link"]
+        fields = ["id", "kind", "read", "created_date", "actor_username", "board", "task", "comment",
+                  "invitation", "invitation_status", "message", "detail", "link"]
         read_only_fields = fields
+
+    invitation_status = serializers.CharField(source="invitation.status", read_only=True, default=None)
 
     def get_actor_username(self, obj):
         return obj.actor.username if obj.actor else None
@@ -188,6 +209,10 @@ class NotificationSerializer(serializers.ModelSerializer):
         actor = obj.actor.username if obj.actor else "Someone"
         if obj.kind == Notification.Kind.ADDED_TO_BOARD:
             return f"{actor} added you to {obj.board.name}"
+        if obj.kind == Notification.Kind.BOARD_INVITE:
+            return f"{actor} wants to add you to {obj.board.name}"
+        if obj.kind == Notification.Kind.INVITE_ACCEPTED:
+            return f"{actor} joined {obj.board.name}"
         key = f"{obj.board.key}-{obj.task.number}"
         if obj.kind == Notification.Kind.ASSIGNED:
             return f"{actor} assigned you to {key}"
@@ -204,6 +229,8 @@ class NotificationSerializer(serializers.ModelSerializer):
 
     def get_link(self, obj):
         # frontend route of the thing the notification is about
+        if obj.kind == Notification.Kind.BOARD_INVITE:
+            return None # answered with accept/decline; the board isn't visible before accepting
         if obj.task_id is None:
             return f"/boards/{obj.board_id}"
         link = f"/boards/{obj.board_id}/tasks/{obj.task_id}"

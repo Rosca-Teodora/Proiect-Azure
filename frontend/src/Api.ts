@@ -145,14 +145,44 @@ export async function createComment(comment: CreateCommentInput): Promise<void>{
     if (!res.ok) throw new Error(`Could not post comment: ${res.status}`);
 }
 
-// the owner adds a member by exact username; shows the backend's message on failure
-export async function addMember(boardId: number, username: string): Promise<void> {
-    const res = await post("/memberships/", { board: boardId, username });
+// the owner invites someone by exact username; shows the backend's message on failure
+export async function inviteMember(boardId: number, username: string): Promise<void> {
+    const res = await post("/invitations/", { board: boardId, username });
     if (res.ok) return;
     const data = await res.json().catch(() => null);
-    const message = data?.username?.[0] ?? data?.detail ?? `Could not add member: ${res.status}`;
+    const message = data?.username?.[0] ?? data?.detail ?? `Could not send the invitation: ${res.status}`;
     throw new Error(message);
 }
+
+export type InvitationStatus = "PENDING" | "ACCEPTED" | "DECLINED" | "CANCELLED";
+
+export type BoardInvitation = {
+    id: number;
+    board: number;
+    board_name: string;
+    invited_username: string;
+    invited_by_username: string | null;
+    status: InvitationStatus;
+    created_date: string;
+    answered_date: string | null;
+};
+
+export function getPendingInvitations(boardId: number): Promise<BoardInvitation[]> {
+    return request(`/invitations/?board=${boardId}&status=pending`);
+}
+
+// accept / decline (invited user) or cancel (owner); the backend explains why when it refuses
+async function closeInvitation(id: number, action: "accept" | "decline" | "cancel"): Promise<BoardInvitation> {
+    const res = await post(`/invitations/${id}/${action}/`, {});
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(data?.detail ?? `Could not ${action} the invitation: ${res.status}`);
+    window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED)); // the bell, the home page and the boards list refresh
+    return data;
+}
+
+export const acceptInvitation = (id: number) => closeInvitation(id, "accept");
+export const declineInvitation = (id: number) => closeInvitation(id, "decline");
+export const cancelInvitation = (id: number) => closeInvitation(id, "cancel");
 
 export type Priority = "LOW" | "MED" | "HIGH";
 
@@ -340,7 +370,7 @@ export async function deleteAssignment(id: number): Promise<void> {
     await mutate(`/assignments/${id}/`, "DELETE");
 }
 
-export type NotificationKind = "ASSIGNED" | "COMMENT" | "ADDED_TO_BOARD";
+export type NotificationKind = "ASSIGNED" | "COMMENT" | "ADDED_TO_BOARD" | "BOARD_INVITE" | "INVITE_ACCEPTED";
 
 export type AppNotification = {
     id: number;
@@ -351,9 +381,11 @@ export type AppNotification = {
     board: number;
     task: number | null;
     comment: number | null;
+    invitation: number | null;
+    invitation_status: InvitationStatus | null;
     message: string; // e.g. "andrei commented on ALP-12"
     detail: string | null; // comment excerpt or task title
-    link: string; // frontend route, e.g. /boards/3/tasks/12#comment-45
+    link: string | null; // frontend route, e.g. /boards/3/tasks/12#comment-45; none for invitations
 };
 
 // fired after notifications are marked as read, so the bell and the home page stay in sync

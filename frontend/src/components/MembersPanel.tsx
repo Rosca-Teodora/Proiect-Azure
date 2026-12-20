@@ -1,8 +1,15 @@
-import { useState } from "react";
-import { addMember, removeMembership, type BoardMember } from "../Api";
+import { useCallback, useEffect, useState } from "react";
+import {
+    cancelInvitation,
+    getPendingInvitations,
+    inviteMember,
+    removeMembership,
+    type BoardInvitation,
+    type BoardMember,
+} from "../Api";
 import { toneFor, initialsFor, formatRole } from "./avatar";
 
-// owner: add by exact username + remove members. member: leave the board.
+// owner: invite by exact username, see/cancel pending invitations, remove members. member: leave the board.
 function MembersPanel({ boardId, members, currentUsername, isOwner, onChanged, onLeft, onClose }: {
     boardId: number;
     members: BoardMember[];
@@ -14,20 +21,43 @@ function MembersPanel({ boardId, members, currentUsername, isOwner, onChanged, o
 }) {
     const [username, setUsername] = useState("");
     const [error, setError] = useState<string | null>(null);
+    const [sent, setSent] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
+    const [pending, setPending] = useState<BoardInvitation[]>([]);
 
-    async function handleAdd() {
+    const loadPending = useCallback(() => {
+        if (!isOwner) return;
+        getPendingInvitations(boardId).then(setPending).catch(() => setPending([]));
+    }, [boardId, isOwner]);
+
+    useEffect(() => { loadPending(); }, [loadPending]);
+
+    async function handleInvite() {
+        const invited = username.trim();
         setError(null);
+        setSent(null);
         setBusy(true);
         try {
-            await addMember(boardId, username.trim());
+            await inviteMember(boardId, invited);
             setUsername("");
-            onChanged();
+            setSent(`Invitation sent to ${invited}. They join once they accept.`);
+            loadPending();
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed");
         } finally {
             setBusy(false);
         }
+    }
+
+    async function handleCancel(invitation: BoardInvitation) {
+        setError(null);
+        setSent(null);
+        try {
+            await cancelInvitation(invitation.id);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed");
+        }
+        loadPending(); // also drops it if they answered in the meantime
     }
 
     async function handleRemove(member: BoardMember) {
@@ -86,13 +116,36 @@ function MembersPanel({ boardId, members, currentUsername, isOwner, onChanged, o
                 })}
             </ul>
 
+            {isOwner && pending.length > 0 && (
+                <div className="flex flex-col gap-1.5 border-t border-line pt-3">
+                    <h3 className="text-meta font-medium text-ink-muted">Waiting for an answer</h3>
+                    <ul className="flex flex-col gap-1">
+                        {pending.map((invitation) => (
+                            <li key={invitation.id} className="flex items-center gap-2.5">
+                                <span
+                                    aria-hidden="true"
+                                    className="flex size-7 shrink-0 items-center justify-center rounded-full border border-dashed border-line-strong text-meta font-semibold text-ink-faint"
+                                >
+                                    {initialsFor(invitation.invited_username)}
+                                </span>
+                                <span className="min-w-0 flex-1 truncate text-label text-ink-muted">{invitation.invited_username}</span>
+                                <span className="text-meta text-ink-faint">Invited</span>
+                                <button className="btn btn-sm btn-ghost" onClick={() => handleCancel(invitation)}>
+                                    Cancel
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            )}
+
             {isOwner && (
                 <form
                     className="flex items-end gap-2"
-                    onSubmit={(e) => { e.preventDefault(); handleAdd(); }}
+                    onSubmit={(e) => { e.preventDefault(); handleInvite(); }}
                 >
                     <label className="flex flex-1 flex-col gap-1">
-                        <span className="text-meta font-medium text-ink-muted">Add by exact username</span>
+                        <span className="text-meta font-medium text-ink-muted">Invite by exact username</span>
                         <input
                             className="input"
                             placeholder="username"
@@ -102,11 +155,12 @@ function MembersPanel({ boardId, members, currentUsername, isOwner, onChanged, o
                         />
                     </label>
                     <button className="btn btn-md btn-primary" type="submit" disabled={busy || !username.trim()}>
-                        Add
+                        Invite
                     </button>
                 </form>
             )}
 
+            {sent && <p className="text-meta text-accent" role="status">{sent}</p>}
             {error && <p className="field-error" role="alert">{error}</p>}
         </section>
     );
