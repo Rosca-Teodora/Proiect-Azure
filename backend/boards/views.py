@@ -2,11 +2,11 @@ from django.shortcuts import render
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Case, When, IntegerField, F
-from boards.serializers import BoardSerializer, TaskSerializer, AssignedTaskSerializer, UserBoardSerializer, ColumnSerializer, CreateUserSerializer, BoardDetailSerializer, CommentSerializer, TaskDetailSerializer, MyTaskSerializer
-from rest_framework import viewsets, generics
+from boards.serializers import BoardSerializer, TaskSerializer, AssignedTaskSerializer, UserBoardSerializer, ColumnSerializer, CreateUserSerializer, BoardDetailSerializer, CommentSerializer, TaskDetailSerializer, MyTaskSerializer, NotificationSerializer
+from rest_framework import viewsets, generics, mixins
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from . models import Board, Task, Column, UserBoard, AssignedTask, Comment
+from . models import Board, Task, Column, UserBoard, AssignedTask, Comment, Notification
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from .permissions import BoardMemberPermission, ColumnPermission, TaskPermission, CommentPermission, AssignmentPermission, MembershipPermission, is_member, is_owner, ROLE_OWNER, ROLE_MEMBER
@@ -14,6 +14,7 @@ from rest_framework.decorators import action
 from rest_framework import status
 from rest_framework.throttling import UserRateThrottle
 from .ai import draft_ticket
+from .notifications import notify
 
 DRAFT_INPUT_MAX_LENGTH = 500
 
@@ -39,13 +40,15 @@ class UserBoardViewSet(viewsets.ModelViewSet):
         board = serializer.validated_data["board"]
         if not is_owner(self.request.user, board):
             raise PermissionDenied("Only the board owner can add members.")
-        serializer.save(role=ROLE_MEMBER)
+        membership = serializer.save(role=ROLE_MEMBER)
+        notify(Notification.Kind.ADDED_TO_BOARD, self.request.user, board, [membership.user])
 
     def perform_destroy(self, instance):
         if instance.role == ROLE_OWNER:
             raise PermissionDenied("The owner can't leave or be removed from the board.")
-        with transaction.atomic(): # a former member keeps no assignments on this board
+        with transaction.atomic(): # a former member keeps no assignments or notifications on this board
             AssignedTask.objects.filter(user=instance.user, task__board=instance.board).delete()
+            Notification.objects.filter(recipient=instance.user, board=instance.board).delete()
             instance.delete()
 
 class AssignedTaskViewSet(viewsets.ModelViewSet):
@@ -85,6 +88,7 @@ class AssignedTaskViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("That user is not a member of this board.")
 
         serializer.save()
+        notify(Notification.Kind.ASSIGNED, requester, task.board, [target_user], task=task) # self-assigning notifies no one
 
 class BoardViewSet(viewsets.ModelViewSet):
     serializer_class = BoardSerializer
@@ -212,4 +216,36 @@ class CommentViewSet(viewsets.ModelViewSet):
         ).exists()
         if not is_member:
             raise PermissionDenied("You are not a member of this board")
-        serializer.save(user=self.request.user)
+        comment = serializer.save(user=self.request.user)
+        assignees = [a.user for a in task.assignments.select_related("user")]
+        notify(Notification.Kind.COMMENT, self.request.user, task.board, assignees, task=task, comment=comment)
+
+
+class NotificationViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    # read-only for users: notifications are only created through notify()
+    serializer_class = NotificationSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return Notification.objects.filter(recipient=self.request.user).select_related("actor", "board", "task", "comment")
+
+    def list(self, request):
+        latest = self.get_queryset()[:50]
+        return Response(self.get_serializer(latest, many=True).data)
+
+    @action(detail=False, methods=["get"], url_path="unread-count")
+    def unread_count(self, request):
+        return Response({"count": self.get_queryset().filter(read=False).count()})
+
+    @action(detail=True, methods=["post"])
+    def read(self, request, pk=None):
+        notification = self.get_object() # 404 for someone else's notification
+        if not notification.read:
+            notification.read = True
+            notification.save(update_fields=["read"])
+        return Response(self.get_serializer(notification).data)
+
+    @action(detail=False, methods=["post"], url_path="read-all")
+    def read_all(self, request):
+        updated = self.get_queryset().filter(read=False).update(read=True)
+        return Response({"updated": updated})

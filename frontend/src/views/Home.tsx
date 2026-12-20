@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { getBoards, getMyAssignedTasks, type Board, type MyTask } from "../Api";
+import { getBoards, getMyAssignedTasks, getNotifications, NOTIFICATIONS_CHANGED, type AppNotification, type Board, type MyTask } from "../Api";
 import PriorityTag from "../components/PriorityTag";
 import { formatRole } from "../components/avatar";
 import { formatDeadline } from "../components/deadline";
+import NotificationItem from "../components/NotificationItem";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -67,6 +68,18 @@ function Home() {
     const [tasks, setTasks] = useState<MyTask[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const [notifications, setNotifications] = useState<AppNotification[]>([]);
+
+    // latest notifications, reloaded when they're marked as read elsewhere (e.g. from the bell)
+    useEffect(() => {
+        let ignore = false;
+        const load = () => getNotifications()
+            .then((data) => { if (!ignore) setNotifications(data.slice(0, 5)); })
+            .catch(() => { /* the bell shows its own error */ });
+        load();
+        window.addEventListener(NOTIFICATIONS_CHANGED, load);
+        return () => { ignore = true; window.removeEventListener(NOTIFICATIONS_CHANGED, load); };
+    }, []);
 
     useEffect(() => {
         let ignore = false;
@@ -149,10 +162,22 @@ function Home() {
                             ))}
                         </ul>
                     )}
+
+                    <div className="mt-8 border-b border-line pb-2">
+                        <h2 className="text-label font-semibold text-ink">Recent notifications</h2>
+                    </div>
+                    {notifications.length === 0 ? (
+                        <p className="mt-3 text-label text-ink-muted">Nothing new. Assignments and comments on your tasks show up here.</p>
+                    ) : (
+                        <ul className="-mx-3 mt-1">
+                            {notifications.map((n) => (
+                                <li key={n.id}><NotificationItem notification={n} /></li>
+                            ))}
+                        </ul>
+                    )}
                 </section>
             </div>
 
-            {/* recent notifications go here once notifications exist (stage 4) */}
         </main>
     );
 }

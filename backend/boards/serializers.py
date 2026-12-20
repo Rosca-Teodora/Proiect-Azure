@@ -1,6 +1,6 @@
 # lifesaver: https://www.django-rest-framework.org/api-guide/serializers/#modelserializer
 from rest_framework import serializers
-from .models import Board, UserBoard, Column, Task, AssignedTask, Comment
+from .models import Board, UserBoard, Column, Task, AssignedTask, Comment, Notification
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 
@@ -167,3 +167,46 @@ class TaskDetailSerializer(serializers.ModelSerializer):
     
     def get_key(self, obj):
         return f"{obj.board.key}-{obj.number}"
+
+
+class NotificationSerializer(serializers.ModelSerializer):
+    # message and link are built from the related objects, so they follow renames
+    actor_username = serializers.SerializerMethodField()
+    message = serializers.SerializerMethodField()
+    detail = serializers.SerializerMethodField()
+    link = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Notification
+        fields = ["id", "kind", "read", "created_date", "actor_username", "board", "task", "comment", "message", "detail", "link"]
+        read_only_fields = fields
+
+    def get_actor_username(self, obj):
+        return obj.actor.username if obj.actor else None
+
+    def get_message(self, obj):
+        actor = obj.actor.username if obj.actor else "Someone"
+        if obj.kind == Notification.Kind.ADDED_TO_BOARD:
+            return f"{actor} added you to {obj.board.name}"
+        key = f"{obj.board.key}-{obj.task.number}"
+        if obj.kind == Notification.Kind.ASSIGNED:
+            return f"{actor} assigned you to {key}"
+        return f"{actor} commented on {key}"
+
+    def get_detail(self, obj):
+        # second line: what the comment says, or which task it is
+        if obj.comment is not None:
+            text = obj.comment.text
+            return text if len(text) <= 90 else text[:89].rstrip() + "…"
+        if obj.task is not None:
+            return obj.task.title
+        return None
+
+    def get_link(self, obj):
+        # frontend route of the thing the notification is about
+        if obj.task_id is None:
+            return f"/boards/{obj.board_id}"
+        link = f"/boards/{obj.board_id}/tasks/{obj.task_id}"
+        if obj.comment_id is not None:
+            link += f"#comment-{obj.comment_id}"
+        return link

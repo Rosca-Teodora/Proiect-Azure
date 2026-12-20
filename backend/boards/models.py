@@ -106,3 +106,27 @@ class Comment(models.Model):
 
     def __str__(self):
             return f"{self.text}"
+
+
+class Notification(models.Model):
+    # one row per recipient: "actor did <kind> on board/task/comment", read or not
+    class Kind(models.TextChoices):
+        ASSIGNED = "ASSIGNED", "Assigned to a task"
+        COMMENT = "COMMENT", "New comment on an assigned task"
+        ADDED_TO_BOARD = "ADDED_TO_BOARD", "Added to a board"
+
+    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notifications")
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+") # who did it; kept if the actor is deleted
+    kind = models.CharField(max_length=20, choices=Kind.choices)
+    board = models.ForeignKey(Board, on_delete=models.CASCADE)
+    task = models.ForeignKey(Task, on_delete=models.CASCADE, null=True, blank=True) # none for "added to board"
+    comment = models.ForeignKey(Comment, on_delete=models.CASCADE, null=True, blank=True) # only for "new comment"
+    read = models.BooleanField(default=False)
+    created_date = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_date", "-id"] # newest first
+        indexes = [models.Index(fields=["recipient", "read"])] # the unread count runs on every poll
+
+    def __str__(self):
+        return f"{self.get_kind_display()} -> {self.recipient}"

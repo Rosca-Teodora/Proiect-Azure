@@ -340,6 +340,50 @@ export async function deleteAssignment(id: number): Promise<void> {
     await mutate(`/assignments/${id}/`, "DELETE");
 }
 
+export type NotificationKind = "ASSIGNED" | "COMMENT" | "ADDED_TO_BOARD";
+
+export type AppNotification = {
+    id: number;
+    kind: NotificationKind;
+    read: boolean;
+    created_date: string;
+    actor_username: string | null;
+    board: number;
+    task: number | null;
+    comment: number | null;
+    message: string; // e.g. "andrei commented on ALP-12"
+    detail: string | null; // comment excerpt or task title
+    link: string; // frontend route, e.g. /boards/3/tasks/12#comment-45
+};
+
+// fired after notifications are marked as read, so the bell and the home page stay in sync
+export const NOTIFICATIONS_CHANGED = "notifications-changed";
+
+function announceNotificationsChanged() {
+    window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED));
+}
+
+export function getNotifications(): Promise<AppNotification[]> {
+    return request("/notifications/");
+}
+
+export async function getUnreadNotificationCount(): Promise<number> {
+    const data = await request("/notifications/unread-count/");
+    return data.count;
+}
+
+export async function markNotificationRead(id: number): Promise<void> {
+    const res = await post(`/notifications/${id}/read/`, {});
+    if (!res.ok) throw new Error(`Could not mark notification as read: ${res.status}`);
+    announceNotificationsChanged();
+}
+
+export async function markAllNotificationsRead(): Promise<void> {
+    const res = await post("/notifications/read-all/", {});
+    if (!res.ok) throw new Error(`Could not mark notifications as read: ${res.status}`);
+    announceNotificationsChanged();
+}
+
 // owner removes a member, or a member leaves the board
 export async function removeMembership(id: number): Promise<void> {
     await mutate(`/memberships/${id}/`, "DELETE");

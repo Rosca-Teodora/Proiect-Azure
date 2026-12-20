@@ -7,7 +7,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import Board, UserBoard, Column, Task, AssignedTask
+from .models import Board, UserBoard, Column, Task, AssignedTask, Notification
 from .permissions import ROLE_OWNER, ROLE_MEMBER
 
 User = get_user_model()
@@ -297,6 +297,80 @@ class AnonymousAccessTests(BaseSetup):
         for url in ("/api/boards/", "/api/columns/", "/api/tasks/", f"/api/boards/{self.board.id}/"):
             with self.subTest(url=url):
                 self.assertEqual(self.client.get(url).status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+class NotificationTests(BaseSetup):
+    url = "/api/notifications/"
+
+    def inbox(self, user):
+        return list(Notification.objects.filter(recipient=user).values_list("kind", flat=True))
+
+    def test_assigning_someone_notifies_them_with_a_link_to_the_task(self):
+        self.login(self.owner)
+        self.client.post("/api/assignments/", {"task": self.task.id, "user": self.member.id})
+        self.login(self.member)
+        data = self.client.get(self.url).data
+        self.assertEqual(len(data), 1)
+        self.assertEqual(data[0]["kind"], Notification.Kind.ASSIGNED)
+        self.assertEqual(data[0]["message"], "owner assigned you to ALP-1")
+        self.assertEqual(data[0]["link"], f"/boards/{self.board.id}/tasks/{self.task.id}")
+        self.assertFalse(data[0]["read"])
+
+    def test_self_assignment_notifies_no_one(self):
+        self.login(self.member)
+        self.client.post("/api/assignments/", {"task": self.task.id, "user": self.member.id})
+        self.assertEqual(Notification.objects.count(), 0)
+
+    def test_comment_notifies_assignees_except_the_author(self):
+        AssignedTask.objects.create(task=self.task, user=self.member)
+        AssignedTask.objects.create(task=self.task, user=self.owner)
+        self.login(self.owner)
+        res = self.client.post("/api/comments/", {"task": self.task.id, "text": "please check the logs"})
+        self.assertEqual(self.inbox(self.member), [Notification.Kind.COMMENT])
+        self.assertEqual(self.inbox(self.owner), [])
+        self.login(self.member)
+        item = self.client.get(self.url).data[0]
+        self.assertEqual(item["link"], f"/boards/{self.board.id}/tasks/{self.task.id}#comment-{res.data['id']}")
+        self.assertEqual(item["detail"], "please check the logs")
+
+    def test_adding_a_member_notifies_them(self):
+        self.login(self.owner)
+        self.client.post("/api/memberships/", {"board": self.board.id, "username": "outsider"})
+        self.assertEqual(self.inbox(self.outsider), [Notification.Kind.ADDED_TO_BOARD])
+        self.login(self.outsider)
+        self.assertEqual(self.client.get(self.url).data[0]["link"], f"/boards/{self.board.id}")
+
+    def test_users_see_and_mark_only_their_own(self):
+        mine = Notification.objects.create(recipient=self.member, actor=self.owner, kind=Notification.Kind.ASSIGNED, board=self.board, task=self.task)
+        theirs = Notification.objects.create(recipient=self.owner, actor=self.member, kind=Notification.Kind.ASSIGNED, board=self.board, task=self.task)
+        self.login(self.member)
+        self.assertEqual([n["id"] for n in self.client.get(self.url).data], [mine.id])
+        self.assertEqual(self.client.post(f"{self.url}{theirs.id}/read/").status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(self.client.post(f"{self.url}{mine.id}/read/").status_code, status.HTTP_200_OK)
+        mine.refresh_from_db()
+        theirs.refresh_from_db()
+        self.assertTrue(mine.read)
+        self.assertFalse(theirs.read)
+
+    def test_unread_count_and_read_all(self):
+        for _ in range(3):
+            Notification.objects.create(recipient=self.member, actor=self.owner, kind=Notification.Kind.ASSIGNED, board=self.board, task=self.task)
+        Notification.objects.create(recipient=self.owner, actor=self.member, kind=Notification.Kind.ASSIGNED, board=self.board, task=self.task)
+        self.login(self.member)
+        self.assertEqual(self.client.get(f"{self.url}unread-count/").data["count"], 3)
+        self.assertEqual(self.client.post(f"{self.url}read-all/").data["updated"], 3)
+        self.assertEqual(self.client.get(f"{self.url}unread-count/").data["count"], 0)
+        self.assertEqual(Notification.objects.filter(recipient=self.owner, read=False).count(), 1)
+
+    def test_requires_authentication(self):
+        self.assertEqual(self.client.get(self.url).status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_leaving_a_board_removes_its_notifications(self):
+        Notification.objects.create(recipient=self.member, actor=self.owner, kind=Notification.Kind.ASSIGNED, board=self.board, task=self.task)
+        self.login(self.member)
+        row = UserBoard.objects.get(board=self.board, user=self.member)
+        self.client.delete(f"/api/memberships/{row.id}/")
+        self.assertEqual(Notification.objects.filter(recipient=self.member).count(), 0)
 
 
 class DraftTests(BaseSetup):
