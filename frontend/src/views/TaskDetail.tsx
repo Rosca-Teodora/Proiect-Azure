@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useParams, useNavigate, Link } from "react-router-dom";
+import { useParams, useNavigate, useLocation, Link } from "react-router-dom";
 import {
     getTask,
     getBoard,
@@ -48,6 +48,8 @@ function MetaRow({ label, children }: { label: string; children: React.ReactNode
 function TaskDetailPage() {
     const { boardId, taskId } = useParams();
     const navigate = useNavigate();
+    const location = useLocation();
+    const [highlightedComment, setHighlightedComment] = useState<string | null>(null);
     const { user } = useAuth();
     const [task, setTask] = useState<TaskDetail | null>(null);
     const [columns, setColumns] = useState<Column[]>([]);
@@ -74,6 +76,18 @@ function TaskDetailPage() {
     const [editingComment, setEditingComment] = useState<number | null>(null);
     const [commentDraft, setCommentDraft] = useState("");
     const [savingComment, setSavingComment] = useState<number | null>(null);
+
+    // a notification link like #comment-45 scrolls to that comment and highlights it briefly
+    useEffect(() => {
+        if (!location.hash.startsWith("#comment-")) return;
+        const target = document.getElementById(location.hash.slice(1));
+        if (!target) return; // comments not loaded yet; runs again when they are
+        const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        target.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "center" });
+        setHighlightedComment(target.id);
+        const timer = window.setTimeout(() => setHighlightedComment(null), 2500);
+        return () => window.clearTimeout(timer);
+    }, [location.hash, comments]);
 
     const [assignees, setAssignees] = useState<Assignment[]>([]);
     const [assignError, setAssignError] = useState<string | null>(null);
@@ -584,7 +598,11 @@ function TaskDetailPage() {
                             <p className="text-body text-ink-faint">No comments yet.</p>
                         ) : (
                             comments.map((c) => (
-                                <div key={c.id} className="group/comment rounded-card bg-subtle px-4 py-3">
+                                <div
+                                    key={c.id}
+                                    id={`comment-${c.id}`}
+                                    className={`group/comment scroll-mt-20 rounded-card px-4 py-3 transition-colors duration-700 ${highlightedComment === `comment-${c.id}` ? "bg-accent-soft ring-1 ring-accent/40" : "bg-subtle"}`}
+                                >
                                     <div className="flex items-baseline gap-3">
                                         <span className="text-label font-medium text-ink">{c.author}</span>
                                         <time

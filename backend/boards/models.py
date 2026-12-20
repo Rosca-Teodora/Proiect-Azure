@@ -106,3 +106,59 @@ class Comment(models.Model):
 
     def __str__(self):
             return f"{self.text}"
+
+
+class BoardInvitation(models.Model):
+    # the owner invites, the membership is only created once the invited user accepts
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        ACCEPTED = "ACCEPTED", "Accepted"
+        DECLINED = "DECLINED", "Declined"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    board = models.ForeignKey(Board, on_delete=models.CASCADE, related_name="invitations")
+    invited_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="board_invitations")
+    invited_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    created_date = models.DateTimeField(auto_now_add=True)
+    answered_date = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_date", "-id"]
+        constraints = [ # answered invitations stay as history, but only one can wait for an answer
+            models.UniqueConstraint(
+                fields=["board", "invited_user"],
+                condition=models.Q(status="PENDING"),
+                name="one_pending_invitation_per_user_and_board",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.invited_user} to {self.board} ({self.status})"
+
+
+class Notification(models.Model):
+    # one row per recipient: "actor did <kind> on board/task/comment", read or not
+    class Kind(models.TextChoices):
+        ASSIGNED = "ASSIGNED", "Assigned to a task"
+        COMMENT = "COMMENT", "New comment on an assigned task"
+        ADDED_TO_BOARD = "ADDED_TO_BOARD", "Added to a board" # before invitations; kept for old rows
+        BOARD_INVITE = "BOARD_INVITE", "Invited to a board"
+        INVITE_ACCEPTED = "INVITE_ACCEPTED", "Invitation accepted"
+
+    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notifications")
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+") # who did it; kept if the actor is deleted
+    kind = models.CharField(max_length=20, choices=Kind.choices)
+    board = models.ForeignKey(Board, on_delete=models.CASCADE)
+    task = models.ForeignKey(Task, on_delete=models.CASCADE, null=True, blank=True) # none for "added to board"
+    comment = models.ForeignKey(Comment, on_delete=models.CASCADE, null=True, blank=True) # only for "new comment"
+    invitation = models.ForeignKey(BoardInvitation, on_delete=models.CASCADE, null=True, blank=True) # only for invitations
+    read = models.BooleanField(default=False)
+    created_date = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_date", "-id"] # newest first
+        indexes = [models.Index(fields=["recipient", "read"])] # the unread count runs on every poll
+
+    def __str__(self):
+        return f"{self.get_kind_display()} -> {self.recipient}"
