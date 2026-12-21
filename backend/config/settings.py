@@ -38,8 +38,9 @@ INSTALLED_APPS = [
     'corsheaders',
 ]
 
-# microsoft entra id: multitenant + personal accounts, so any microsoft account can sign in.
-# the client id is the api's audience; tokens from other apps are rejected
+# microsoft entra id multitenant and personal accounts
+# any microsoft account can sign in
+# the client id is the api's audience
 ENTRA_CLIENT_ID = env("ENTRA_CLIENT_ID", default="")
 ENTRA_JWKS_URL = env("ENTRA_JWKS_URL", default="https://login.microsoftonline.com/common/discovery/v2.0/keys")
 ENTRA_SCOPE = "access_as_user"

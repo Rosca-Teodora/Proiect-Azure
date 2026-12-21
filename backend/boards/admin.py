@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import Board, UserBoard, Column, Task, AssignedTask, Comment, Notification, BoardInvitation
+from .models import Board, UserBoard, Column, Task, AssignedTask, Comment, Notification, BoardInvitation, EntraIdentity
 
 @admin.register(Board)
 class BoardAdmin(admin.ModelAdmin):
@@ -36,6 +36,11 @@ class CommentAdmin(admin.ModelAdmin):
 class BoardInvitationAdmin(admin.ModelAdmin):
     list_display = ["invited_user", "board", "invited_by", "status", "created_date", "answered_date"]
     list_filter = ["status", "board"]
+
+
+@admin.register(EntraIdentity)
+class EntraIdentityAdmin(admin.ModelAdmin):
+    list_display = ["user", "tenant_id", "object_id", "created_date"]
 
 
 @admin.register(Notification)
