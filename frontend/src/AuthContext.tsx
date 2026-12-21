@@ -1,12 +1,11 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { login as apiLogin, logout as apiLogout, isLoggedIn, getMe, type CurrentUser } from "./Api";
-import { microsoftAccount, signInWithMicrosoft, signOutOfMicrosoft } from "./msal";
+import { microsoftAccount, signOutOfMicrosoft } from "./msal";
 
 type AuthContextType = {
     authenticated: boolean;
     user: CurrentUser | null;
     login: (username: string, password: string) => Promise<void>;
-    loginWithMicrosoft: () => Promise<void>;
     logout: () => void;
 };
 
@@ -33,11 +32,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setAuthenticated(true);
     }
 
-    // goes to microsoft's sign-in page; the app reloads signed in (see startMicrosoftLogin in main.tsx)
-    async function loginWithMicrosoft() {
-        await signInWithMicrosoft();
-    }
-
     function logout() {
         if (microsoftAccount()) void signOutOfMicrosoft();
         apiLogout();
@@ -46,7 +40,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     return (
-        <AuthContext.Provider value={{ authenticated, user, login, loginWithMicrosoft, logout }}>
+        <AuthContext.Provider value={{ authenticated, user, login, logout }}>
         {children}
         </AuthContext.Provider>
     );

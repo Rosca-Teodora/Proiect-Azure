@@ -1,4 +1,4 @@
-import { InteractionRequiredAuthError, PublicClientApplication, type AccountInfo } from "@azure/msal-browser";
+import { AuthError, InteractionRequiredAuthError, PublicClientApplication, type AccountInfo } from "@azure/msal-browser";
 
 // microsoft entra id sign-in; turned off when VITE_ENTRA_CLIENT_ID isn't set
 const clientId = import.meta.env.VITE_ENTRA_CLIENT_ID ?? "";
@@ -19,13 +19,27 @@ export const msal = microsoftLoginEnabled
       })
     : null;
 
+let signInError: string | null = null; // why the last redirect back from microsoft failed, for the login page
+
 // runs once before the app renders: finishes a sign-in that just came back from microsoft
 export async function startMicrosoftLogin(): Promise<void> {
     if (!msal) return;
     await msal.initialize();
-    const result = await msal.handleRedirectPromise({ navigateToLoginRequestUrl: false });
-    const account = result?.account ?? msal.getAllAccounts()[0] ?? null;
+    let account: AccountInfo | null = null;
+    try {
+        const result = await msal.handleRedirectPromise({ navigateToLoginRequestUrl: false });
+        account = result?.account ?? null;
+    } catch (error) {
+        // e.g. "invalid_scope: ..." or "AADSTS...": the first line says what microsoft didn't accept
+        signInError = error instanceof AuthError ? `${error.errorCode}: ${error.errorMessage.split("\n")[0]}` : String(error);
+        console.error("Microsoft sign-in failed", error);
+    }
+    account = account ?? msal.getAllAccounts()[0] ?? null;
     if (account) msal.setActiveAccount(account);
+}
+
+export function microsoftSignInError(): string | null {
+    return signInError;
 }
 
 export function microsoftAccount(): AccountInfo | null {
@@ -33,6 +47,7 @@ export function microsoftAccount(): AccountInfo | null {
 }
 
 export async function signInWithMicrosoft(): Promise<void> {
+    signInError = null;
     await msal?.loginRedirect({ scopes: apiScopes, prompt: "select_account" }); // leaves the page
 }
 

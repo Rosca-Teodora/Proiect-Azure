@@ -2,17 +2,7 @@ import { useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../AuthContext";
 import { microsoftLoginEnabled, passwordLoginEnabled } from "../msal";
-
-function MicrosoftLogo() {
-    return (
-        <svg aria-hidden="true" viewBox="0 0 21 21" className="size-[18px] shrink-0">
-            <rect x="1" y="1" width="9" height="9" fill="#f25022" />
-            <rect x="11" y="1" width="9" height="9" fill="#7fba00" />
-            <rect x="1" y="11" width="9" height="9" fill="#00a4ef" />
-            <rect x="11" y="11" width="9" height="9" fill="#ffb900" />
-        </svg>
-    );
-}
+import MicrosoftButton from "../components/MicrosoftButton";
 
 function Login() {
     const notice = (useLocation().state as { message?: string } | null)?.message;
@@ -20,23 +10,11 @@ function Login() {
     const [password, setPassword] = useState("");
     const [error, setError] = useState<string | null>(null);
     const [submitting, setSubmitting] = useState(false);
-    const { authenticated, login, loginWithMicrosoft } = useAuth();
-    const [redirecting, setRedirecting] = useState(false);
+    const { authenticated, login } = useAuth();
     const navigate = useNavigate();
 
     if (authenticated) {
         return <Navigate to="/home" replace />;
-    }
-
-    async function handleMicrosoft() {
-        setError(null);
-        setRedirecting(true);
-        try {
-            await loginWithMicrosoft(); // leaves the page on success
-        } catch {
-            setError("Couldn't open the Microsoft sign-in page. Try again.");
-            setRedirecting(false);
-        }
     }
 
     async function handleSubmit(e: React.FormEvent) {
@@ -73,16 +51,7 @@ function Login() {
                     </p>
                 )}
 
-                {microsoftLoginEnabled && (
-                    <button
-                        className="btn btn-lg btn-secondary mt-5 w-full gap-2.5"
-                        onClick={handleMicrosoft}
-                        disabled={redirecting}
-                    >
-                        <MicrosoftLogo />
-                        {redirecting ? "Opening Microsoft…" : "Sign in with Microsoft"}
-                    </button>
-                )}
+                {microsoftLoginEnabled && <MicrosoftButton />}
 
                 {microsoftLoginEnabled && passwordLoginEnabled && (
                     <div className="mt-5 flex items-center gap-3 text-meta text-ink-faint">
@@ -90,12 +59,6 @@ function Login() {
                         or with a MiniJira account
                         <span className="h-px flex-1 bg-line" />
                     </div>
-                )}
-
-                {!passwordLoginEnabled && error && (
-                    <p className="mt-4 rounded-control bg-danger-soft px-2.5 py-2 text-meta text-danger" role="alert">
-                        {error}
-                    </p>
                 )}
 
                 {passwordLoginEnabled && (
