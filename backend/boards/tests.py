@@ -1,3 +1,5 @@
+import shutil
+import tempfile
 import time
 from datetime import timedelta
 from unittest.mock import patch
@@ -8,13 +10,15 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.files.storage import default_storage
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
 from .authentication import microsoft_keys
-from .models import Board, UserBoard, Column, Task, AssignedTask, Notification, BoardInvitation, EntraIdentity
+from .models import Board, UserBoard, Column, Task, AssignedTask, Notification, BoardInvitation, EntraIdentity, TaskAttachment
 from .permissions import ROLE_OWNER, ROLE_MEMBER
 
 User = get_user_model()
@@ -619,3 +623,177 @@ class EntraIDAuthenticationTests(APITestCase):
             res = self.me(self.token())
         self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED)
         self.assertIn("ENTRA_CLIENT_ID", res.data["detail"]) # says what to fix
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+PDF = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"
+EXE = b"MZ\x90\x00" + b"\x00" * 60
+
+
+class AttachmentTests(BaseSetup):
+    url = "/api/attachments/"
+
+    def setUp(self):
+        super().setUp()
+        media = tempfile.mkdtemp() # every test writes to its own folder, never to backend/media
+        self.addCleanup(shutil.rmtree, media, ignore_errors=True)
+        override = self.settings(MEDIA_ROOT=media)
+        override.enable()
+        self.addCleanup(override.disable)
+
+    def upload(self, name, content, task=None):
+        return self.client.post(
+            self.url,
+            {"task": (task or self.task).id, "file": SimpleUploadedFile(name, content)},
+            format="multipart",
+        )
+
+    def test_member_uploads_png_and_it_is_stored_under_a_generated_name(self):
+        self.login(self.member)
+        res = self.upload("screenshot.png", PNG)
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data["name"], "screenshot.png")
+        self.assertEqual(res.data["content_type"], "image/png")
+        self.assertEqual(res.data["size"], len(PNG))
+        self.assertEqual(res.data["uploaded_by_username"], "member")
+        self.assertNotIn("file", res.data) # the storage path is never returned
+        attachment = TaskAttachment.objects.get()
+        self.assertTrue(attachment.file.name.startswith(f"attachments/{self.board.id}/"))
+        self.assertNotIn("screenshot", attachment.file.name)
+        self.assertTrue(default_storage.exists(attachment.file.name))
+
+    def test_original_name_is_cleaned(self):
+        self.login(self.member)
+        res = self.upload("../../evil<>.PNG", PNG)
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data["name"], "evil__.png")
+
+    def test_utf8_text_file_is_accepted(self):
+        self.login(self.member)
+        res = self.upload("notițe.md", "# pași de reproducere\n".encode())
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data["content_type"], "text/markdown")
+
+    @override_settings(ATTACHMENT_MAX_SIZE=10)
+    def test_too_large_file_is_rejected(self):
+        self.login(self.member)
+        res = self.upload("big.png", PNG)
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(TaskAttachment.objects.exists())
+
+    def test_disallowed_types_are_rejected(self):
+        self.login(self.member)
+        for name, content in [("setup.exe", EXE), ("logo.svg", b"<svg onload='alert(1)'></svg>"), ("page.html", b"<script>alert(1)</script>")]:
+            with self.subTest(name=name):
+                self.assertEqual(self.upload(name, content).status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(TaskAttachment.objects.exists())
+
+    def test_extension_must_match_contents(self):
+        self.login(self.member)
+        for name, content in [("photo.png", PDF), ("report.pdf", PNG), ("photo.png", EXE)]:
+            with self.subTest(name=name):
+                self.assertEqual(self.upload(name, content).status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_binary_renamed_to_txt_is_rejected(self):
+        self.login(self.member)
+        self.assertEqual(self.upload("notes.txt", EXE).status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self.upload("notes.txt", b"\xff\xfe not utf-8").status_code, status.HTTP_400_BAD_REQUEST)
+
+    @override_settings(ATTACHMENT_MAX_PER_TASK=1)
+    def test_attachment_limit_per_task(self):
+        self.login(self.member)
+        self.assertEqual(self.upload("a.png", PNG).status_code, status.HTTP_201_CREATED)
+        self.assertEqual(self.upload("b.png", PNG).status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_outsider_cannot_upload_to_another_board(self):
+        self.login(self.outsider)
+        res = self.upload("a.png", PNG)
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(TaskAttachment.objects.exists())
+
+    def test_member_downloads_with_original_name(self):
+        self.login(self.member)
+        attachment_id = self.upload("report.pdf", PDF).data["id"]
+        self.login(self.owner)
+        res = self.client.get(f"{self.url}{attachment_id}/download/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(b"".join(res.streaming_content), PDF)
+        self.assertEqual(res["Content-Type"], "application/pdf")
+        self.assertIn('attachment; filename="report.pdf"', res["Content-Disposition"])
+        self.assertEqual(res["X-Content-Type-Options"], "nosniff")
+
+    def test_outsider_cannot_see_or_download(self):
+        self.login(self.member)
+        attachment_id = self.upload("a.png", PNG).data["id"]
+        self.login(self.outsider)
+        self.assertEqual(self.client.get(f"{self.url}{attachment_id}/download/").status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(self.client.get(self.url).data, [])
+
+    def test_anonymous_gets_401(self):
+        self.login(self.member)
+        attachment_id = self.upload("a.png", PNG).data["id"]
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get(f"{self.url}{attachment_id}/download/").status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(self.upload("b.png", PNG).status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_uploader_can_delete_and_the_file_is_removed(self):
+        self.login(self.member)
+        attachment_id = self.upload("a.png", PNG).data["id"]
+        stored = TaskAttachment.objects.get().file.name
+        with self.captureOnCommitCallbacks(execute=True): # the file is deleted after the commit
+            res = self.client.delete(f"{self.url}{attachment_id}/")
+        self.assertEqual(res.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(TaskAttachment.objects.exists())
+        self.assertFalse(default_storage.exists(stored))
+
+    def test_owner_can_delete_a_members_attachment(self):
+        self.login(self.member)
+        attachment_id = self.upload("a.png", PNG).data["id"]
+        self.login(self.owner)
+        self.assertEqual(self.client.delete(f"{self.url}{attachment_id}/").status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_other_member_cannot_delete(self):
+        colleague = User.objects.create_user("colleague", password="pass-12345")
+        UserBoard.objects.create(board=self.board, user=colleague, role=ROLE_MEMBER)
+        self.login(self.member)
+        attachment_id = self.upload("a.png", PNG).data["id"]
+        self.login(colleague)
+        self.assertEqual(self.client.delete(f"{self.url}{attachment_id}/").status_code, status.HTTP_403_FORBIDDEN)
+        self.assertTrue(TaskAttachment.objects.exists())
+
+    def test_deleting_the_task_removes_its_files(self):
+        self.login(self.member)
+        self.upload("a.png", PNG)
+        stored = TaskAttachment.objects.get().file.name
+        self.login(self.owner)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.delete(f"/api/tasks/{self.task.id}/")
+        self.assertFalse(default_storage.exists(stored))
+
+    def test_upload_notifies_assignees_except_the_uploader(self):
+        AssignedTask.objects.create(task=self.task, user=self.member)
+        AssignedTask.objects.create(task=self.task, user=self.owner)
+        self.login(self.member)
+        self.upload("a.png", PNG)
+        self.assertEqual(list(Notification.objects.values_list("recipient__username", "kind")), [("owner", Notification.Kind.ATTACHMENT)])
+        self.login(self.owner)
+        self.assertEqual(self.client.get("/api/notifications/").data[0]["message"], "member attached a file to ALP-1")
+
+    def test_failed_notification_removes_the_uploaded_file(self):
+        self.login(self.member)
+        with patch("boards.views.notify", side_effect=RuntimeError("db down")):
+            with self.assertRaises(RuntimeError):
+                self.upload("a.png", PNG)
+        self.assertFalse(TaskAttachment.objects.exists())
+        _, files = default_storage.listdir(f"attachments/{self.board.id}")
+        self.assertEqual(files, [])
+
+    def test_task_detail_and_list_show_the_attachments(self):
+        other_task = Task.objects.create(board=self.board, status=self.column, title="U", description="", position=1)
+        self.login(self.member)
+        self.upload("a.png", PNG)
+        self.upload("b.png", PNG, task=other_task)
+        detail = self.client.get(f"/api/tasks/{self.task.id}/").data
+        self.assertEqual([a["name"] for a in detail["attachments"]], ["a.png"])
+        listed = self.client.get(f"{self.url}?task={other_task.id}").data
+        self.assertEqual([a["name"] for a in listed], ["b.png"])

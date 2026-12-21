@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import Board, UserBoard, Column, Task, AssignedTask, Comment, Notification, BoardInvitation, EntraIdentity
+from .models import Board, UserBoard, Column, Task, AssignedTask, Comment, Notification, BoardInvitation, EntraIdentity, TaskAttachment
 
 @admin.register(Board)
 class BoardAdmin(admin.ModelAdmin):
@@ -47,3 +47,8 @@ class EntraIdentityAdmin(admin.ModelAdmin):
 class NotificationAdmin(admin.ModelAdmin):
     list_display = ["recipient", "kind", "actor", "board", "task", "read", "created_date"]
     list_filter = ["kind", "read", "board"]
+
+
+@admin.register(TaskAttachment)
+class TaskAttachmentAdmin(admin.ModelAdmin):
+    list_display = ["original_name", "task", "uploaded_by", "content_type", "size", "created_date"]

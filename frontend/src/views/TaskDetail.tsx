@@ -17,10 +17,12 @@ import {
     type Comment,
     type BoardMember,
     type Assignment,
+    type Attachment,
 } from "../Api";
 import { useAuth } from "../AuthContext";
 import PriorityTag from "../components/PriorityTag";
 import AssigneeChip from "../components/AssigneeChip";
+import AttachmentsPanel from "../components/AttachmentsPanel";
 import { PRIORITY_OPTIONS } from "../components/priority";
 import { toDeadline, toDateInput, formatDeadline, isOverdue } from "../components/deadline";
 
@@ -94,6 +96,7 @@ function TaskDetailPage() {
     const [assigning, setAssigning] = useState(false);
     const [removingAssignment, setRemovingAssignment] = useState<number | null>(null);
     const [selectedMember, setSelectedMember] = useState("");
+    const [attachments, setAttachments] = useState<Attachment[]>([]);
 
     function refetchTask() {
         if (!taskId) return;
@@ -101,6 +104,7 @@ function TaskDetailPage() {
             setTask(data);
             setComments(data.comments);
             setAssignees(data.assignees);
+            setAttachments(data.attachments);
             })
             .catch((err)=> setError(err.message));
     }
@@ -117,6 +121,7 @@ function TaskDetailPage() {
                     setMembers(boardData.members);
                     setComments(taskData.comments);
                     setAssignees(taskData.assignees);
+                    setAttachments(taskData.attachments);
                 }
             })
             .catch((err) => { if (!ignore) setError(err.message); })
@@ -316,6 +321,8 @@ function TaskDetailPage() {
     const canAssignSelf = self !== null && !assignedIds.has(self.id);
     const canUnassign = (assignment: Assignment) =>
         isOwner || (user !== null && assignment.username === user.username);
+    const canDeleteAttachment = (attachment: Attachment) =>
+        isOwner || (user !== null && attachment.uploaded_by_username === user.username);
 
     return (
         <main className="mx-auto min-h-[calc(100dvh-3.5rem)] max-w-3xl px-6 py-8 sm:px-8">
@@ -588,6 +595,12 @@ function TaskDetailPage() {
                             </dl>
                         </aside>
                     </div>
+                    <AttachmentsPanel
+                        taskId={task.id}
+                        attachments={attachments}
+                        onChange={setAttachments}
+                        canDelete={canDeleteAttachment}
+                    />
                     <section className="mt-4 rounded-panel border border-line bg-surface p-5">
                     <h2 className="text-meta font-medium text-ink-muted">
                         Comments{comments.length > 0 && ` (${comments.length})`}

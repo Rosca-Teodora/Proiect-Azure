@@ -1,4 +1,9 @@
+import os
+import uuid
+
 from django.db import models, transaction
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.conf import settings
 from django.core.exceptions import ValidationError
 
@@ -108,6 +113,37 @@ class Comment(models.Model):
             return f"{self.text}"
 
 
+def attachment_path(instance, filename):
+    # random name in storage, grouped by board; the original name is only kept in the database
+    extension = os.path.splitext(filename)[1].lower()
+    return f"attachments/{instance.task.board_id}/{uuid.uuid4().hex}{extension}"
+
+
+class TaskAttachment(models.Model):
+    task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name="attachments")
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+") # kept if the user is deleted
+    file = models.FileField(upload_to=attachment_path, max_length=255) # local disk now, azure blob in january (STORAGES in settings)
+    original_name = models.CharField(max_length=255) # cleaned, used for display and as the download name
+    content_type = models.CharField(max_length=100) # detected from the contents at upload
+    size = models.PositiveIntegerField() # bytes
+    created_date = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_date", "id"]
+
+    def __str__(self):
+        return f"{self.original_name} on {self.task}"
+
+
+@receiver(post_delete, sender=TaskAttachment)
+def delete_attachment_file(sender, instance, **kwargs):
+    # runs for direct deletes and for cascades (task or board deleted); the file goes only after the
+    # transaction commits, so a rollback doesn't leave a row pointing to a missing file
+    name, storage = instance.file.name, instance.file.storage
+    if name:
+        transaction.on_commit(lambda: storage.delete(name))
+
+
 class BoardInvitation(models.Model):
     # the owner invites, the membership is only created once the invited user accepts
     class Status(models.TextChoices):
@@ -145,6 +181,7 @@ class Notification(models.Model):
         ADDED_TO_BOARD = "ADDED_TO_BOARD", "Added to a board" # before invitations; kept for old rows
         BOARD_INVITE = "BOARD_INVITE", "Invited to a board"
         INVITE_ACCEPTED = "INVITE_ACCEPTED", "Invitation accepted"
+        ATTACHMENT = "ATTACHMENT", "New attachment on an assigned task"
 
     recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notifications")
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+") # who did it; kept if the actor is deleted

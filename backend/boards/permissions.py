@@ -72,3 +72,13 @@ class MembershipPermission(permissions.BasePermission):
         if obj.user == request.user:
             return True  # leave the board yourself
         return is_owner(request.user, obj.board)  # owner removes others
+
+
+class AttachmentPermission(permissions.BasePermission):
+    # members list and download, only the uploader or the owner deletes
+    def has_object_permission(self, request, view, obj):
+        if request.method in permissions.SAFE_METHODS:
+            return is_member(request.user, obj.task.board)
+        if obj.uploaded_by_id == request.user.id:
+            return True
+        return is_owner(request.user, obj.task.board)

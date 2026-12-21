@@ -1,6 +1,10 @@
 # lifesaver: https://www.django-rest-framework.org/api-guide/serializers/#modelserializer
+from django.conf import settings
 from rest_framework import serializers
-from .models import Board, UserBoard, Column, Task, AssignedTask, Comment, Notification, BoardInvitation
+from rest_framework.exceptions import PermissionDenied
+from .models import Board, UserBoard, Column, Task, AssignedTask, Comment, Notification, BoardInvitation, TaskAttachment
+from .attachments import check_upload
+from .permissions import is_member
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 
@@ -154,6 +158,36 @@ class CommentSerializer(serializers.ModelSerializer):
         return super().update(instance, validated_data)
 
 
+class TaskAttachmentSerializer(serializers.ModelSerializer):
+    # the stored path never leaves the api: files are only served through /download/
+    file = serializers.FileField(write_only=True)
+    name = serializers.CharField(source="original_name", read_only=True)
+    uploaded_by_username = serializers.SerializerMethodField()
+
+    class Meta:
+        model = TaskAttachment
+        fields = ["id", "task", "file", "name", "content_type", "size", "uploaded_by", "uploaded_by_username", "created_date"]
+        read_only_fields = ["id", "content_type", "size", "uploaded_by", "created_date"]
+
+    def get_uploaded_by_username(self, obj):
+        return obj.uploaded_by.username if obj.uploaded_by else None
+
+    def validate_task(self, task):
+        # checked before the file, so non-members get 403 without learning anything about their upload
+        if not is_member(self.context["request"].user, task.board):
+            raise PermissionDenied("You are not a member of this board.")
+        return task
+
+    def validate(self, attrs):
+        upload = attrs["file"]
+        name, content_type = check_upload(upload)
+        if attrs["task"].attachments.count() >= settings.ATTACHMENT_MAX_PER_TASK:
+            raise serializers.ValidationError({"file": f"A task can have at most {settings.ATTACHMENT_MAX_PER_TASK} attachments."})
+        upload.name = name # attachment_path only takes the extension from it
+        attrs.update(original_name=name, content_type=content_type, size=upload.size)
+        return attrs
+
+
 class MyTaskSerializer(serializers.ModelSerializer):
     # flat task row for the home page, with enough board/column info to link to it
     key = serializers.SerializerMethodField()
@@ -174,12 +208,13 @@ class TaskDetailSerializer(serializers.ModelSerializer):
     key = serializers.SerializerMethodField()
     comments = CommentSerializer(many=True, read_only=True, source="comment_set")
     assignees = AssignedTaskSerializer(many=True, read_only=True, source="assignments")
+    attachments = TaskAttachmentSerializer(many=True, read_only=True)
 
     class Meta:
         model = Task
         fields = ["id", "key", "title", "description", "created_date",
                   "last_edited_date", "deadline", "number", "position",
-                  "priority", "board", "status", "comments", "assignees"]
+                  "priority", "board", "status", "comments", "assignees", "attachments"]
         read_only_fields = ["id", "number", "created_date", "last_edited_date"]
         validators = []
     
@@ -216,6 +251,8 @@ class NotificationSerializer(serializers.ModelSerializer):
         key = f"{obj.board.key}-{obj.task.number}"
         if obj.kind == Notification.Kind.ASSIGNED:
             return f"{actor} assigned you to {key}"
+        if obj.kind == Notification.Kind.ATTACHMENT:
+            return f"{actor} attached a file to {key}"
         return f"{actor} commented on {key}"
 
     def get_detail(self, obj):
