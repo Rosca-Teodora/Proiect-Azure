@@ -90,7 +90,7 @@ class EntraIDAuthentication(BaseAuthentication):
 
     def validate(self, token, header):
         if not settings.ENTRA_CLIENT_ID:
-            raise AuthenticationFailed("Microsoft sign-in isn't configured on this server.")
+            raise AuthenticationFailed("Microsoft sign-in isn't configured on this server (ENTRA_CLIENT_ID is missing).")
         found = microsoft_keys.get(header.get("kid"))
         if found is None:
             self.reject("unknown signing key")

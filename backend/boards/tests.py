@@ -550,7 +550,8 @@ class EntraIDAuthenticationTests(APITestCase):
 
     def test_key_limited_to_personal_accounts_cannot_sign_for_another_tenant(self):
         token = self.token(key=self.consumers_key, kid="key-consumers")
-        self.assertEqual(self.me(token).status_code, status.HTTP_401_UNAUTHORIZED)
+        with self.assertLogs("boards.authentication", "INFO"):
+            self.assertEqual(self.me(token).status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_rejected_tokens(self):
         now = int(time.time())
@@ -565,7 +566,7 @@ class EntraIDAuthenticationTests(APITestCase):
             "requested by another app": self.token(azp="00000000-0000-0000-0000-000000000000"),
         }
         for reason, token in bad.items():
-            with self.subTest(reason):
+            with self.subTest(reason), self.assertLogs("boards.authentication", "INFO"): # the real reason is logged
                 res = self.me(token)
                 self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED)
                 self.assertEqual(res.data["detail"], "Invalid Microsoft token.") # no hint about which check failed
@@ -615,4 +616,6 @@ class EntraIDAuthenticationTests(APITestCase):
 
     def test_microsoft_tokens_rejected_when_not_configured(self):
         with self.settings(ENTRA_CLIENT_ID=""):
-            self.assertEqual(self.me(self.token()).status_code, status.HTTP_401_UNAUTHORIZED)
+            res = self.me(self.token())
+        self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertIn("ENTRA_CLIENT_ID", res.data["detail"]) # says what to fix
