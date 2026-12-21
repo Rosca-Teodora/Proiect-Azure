@@ -38,9 +38,19 @@ INSTALLED_APPS = [
     'corsheaders',
 ]
 
+# microsoft entra id: multitenant + personal accounts, so any microsoft account can sign in.
+# the client id is the api's audience; tokens from other apps are rejected
+ENTRA_CLIENT_ID = env("ENTRA_CLIENT_ID", default="")
+ENTRA_JWKS_URL = env("ENTRA_JWKS_URL", default="https://login.microsoftonline.com/common/discovery/v2.0/keys")
+ENTRA_SCOPE = "access_as_user"
+
+# local username/password login (+ register); can be turned off in the cloud without code changes
+PASSWORD_LOGIN_ENABLED = env.bool("PASSWORD_LOGIN_ENABLED", default=True)
+
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'boards.authentication.EntraIDAuthentication', # microsoft tokens (rs256)
+        'boards.authentication.PasswordJWTAuthentication', # password login tokens (hs256)
     ],
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
