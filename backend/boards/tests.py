@@ -1,13 +1,20 @@
+import time
 from datetime import timedelta
 from unittest.mock import patch
 
+import jwt
+import requests
+from cryptography.hazmat.primitives.asymmetric import rsa
+
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import Board, UserBoard, Column, Task, AssignedTask, Notification, BoardInvitation
+from .authentication import microsoft_keys
+from .models import Board, UserBoard, Column, Task, AssignedTask, Notification, BoardInvitation, EntraIdentity
 from .permissions import ROLE_OWNER, ROLE_MEMBER
 
 User = get_user_model()
@@ -472,3 +479,140 @@ class RegisterTests(APITestCase):
     def test_strong_password_is_accepted(self):
         res = self.client.post("/api/register/", {"username": "newuser", "password": "c0rrect-Horse-battery"}, format="json")
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+
+
+CLIENT_ID = "2aef16eb-5f96-451f-a356-85357a1f280e"
+TENANT = "58e83dc6-1079-4dbf-9ba5-2cfed18b453f"
+CONSUMERS = "9188040d-6c67-4c5b-b112-36a304b66dad" # tenant shared by personal microsoft accounts
+
+
+def rsa_key():
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+@override_settings(ENTRA_CLIENT_ID=CLIENT_ID, PASSWORD_LOGIN_ENABLED=True)
+class EntraIDAuthenticationTests(APITestCase):
+    # tokens are signed here with a test key that stands in for microsoft's; nothing goes over the network
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.signing_key = rsa_key()
+        cls.consumers_key = rsa_key()
+
+    def setUp(self):
+        cache.clear()
+        microsoft_keys._keys, microsoft_keys._fetched_at, microsoft_keys._failed_at = {}, None, None
+        published = [
+            self.jwk(self.signing_key, "key-1", "https://login.microsoftonline.com/{tenantid}/v2.0"),
+            self.jwk(self.consumers_key, "key-consumers", f"https://login.microsoftonline.com/{CONSUMERS}/v2.0"),
+        ]
+        patcher = patch.object(microsoft_keys, "_fetch", return_value=published)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def jwk(self, private_key, kid, issuer):
+        data = jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key(), as_dict=True)
+        return {**data, "kid": kid, "use": "sig", "issuer": issuer}
+
+    def token(self, key=None, kid="key-1", **overrides):
+        now = int(time.time())
+        claims = {
+            "aud": CLIENT_ID, "azp": CLIENT_ID, "iss": f"https://login.microsoftonline.com/{TENANT}/v2.0", "tid": TENANT,
+            "oid": "11111111-2222-3333-4444-555555555555", "scp": "access_as_user",
+            "preferred_username": "teo@contoso.test", "iat": now, "nbf": now, "exp": now + 3600,
+        }
+        claims.update(overrides)
+        claims = {k: v for k, v in claims.items() if v is not None}
+        return jwt.encode(claims, key or self.signing_key, algorithm="RS256", headers={"kid": kid})
+
+    def me(self, token):
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        return self.client.get("/api/me/")
+
+    def test_first_sign_in_creates_a_local_user_without_a_password(self):
+        res = self.me(self.token())
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data["username"], "teo@contoso.test")
+        identity = EntraIdentity.objects.get()
+        self.assertEqual((identity.tenant_id, identity.object_id), (TENANT, "11111111-2222-3333-4444-555555555555"))
+        self.assertFalse(identity.user.has_usable_password())
+
+    def test_next_sign_ins_reuse_the_same_user(self):
+        first = self.me(self.token()).data["id"]
+        second = self.me(self.token(preferred_username="renamed@contoso.test")).data["id"]
+        self.assertEqual(first, second)
+        self.assertEqual(User.objects.count(), 1)
+
+    def test_personal_account_is_accepted(self):
+        token = self.token(key=self.consumers_key, kid="key-consumers", tid=CONSUMERS,
+                           iss=f"https://login.microsoftonline.com/{CONSUMERS}/v2.0")
+        self.assertEqual(self.me(token).status_code, status.HTTP_200_OK)
+
+    def test_key_limited_to_personal_accounts_cannot_sign_for_another_tenant(self):
+        token = self.token(key=self.consumers_key, kid="key-consumers")
+        self.assertEqual(self.me(token).status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_rejected_tokens(self):
+        now = int(time.time())
+        bad = {
+            "token for another app": self.token(aud="00000000-0000-0000-0000-000000000000"),
+            "issuer of another tenant": self.token(iss=f"https://login.microsoftonline.com/{CONSUMERS}/v2.0"),
+            "expired": self.token(iat=now - 7200, nbf=now - 7200, exp=now - 3600),
+            "forged signature": self.token(key=rsa_key()),
+            "unknown key id": self.token(kid="nope"),
+            "missing scope": self.token(scp="User.Read"),
+            "missing oid": self.token(oid=None),
+            "requested by another app": self.token(azp="00000000-0000-0000-0000-000000000000"),
+        }
+        for reason, token in bad.items():
+            with self.subTest(reason):
+                res = self.me(token)
+                self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED)
+                self.assertEqual(res.data["detail"], "Invalid Microsoft token.") # no hint about which check failed
+        self.assertEqual(User.objects.count(), 0)
+
+    def test_existing_username_is_never_taken_over(self):
+        local = User.objects.create_user("teo@contoso.test", password="pass-12345")
+        res = self.me(self.token())
+        self.assertEqual(res.data["username"], "teo@contoso.test-2")
+        self.assertNotEqual(res.data["id"], local.id)
+
+    def test_password_login_still_works_alongside(self):
+        User.objects.create_user("local", password="pass-12345")
+        access = self.client.post("/api/token/", {"username": "local", "password": "pass-12345"}).data["access"]
+        self.assertEqual(self.me(access).data["username"], "local")
+
+    def test_password_login_can_be_turned_off(self):
+        User.objects.create_user("local", password="pass-12345")
+        access = self.client.post("/api/token/", {"username": "local", "password": "pass-12345"}).data["access"]
+        with self.settings(PASSWORD_LOGIN_ENABLED=False):
+            self.assertEqual(self.client.post("/api/token/", {"username": "local", "password": "pass-12345"}).status_code, status.HTTP_404_NOT_FOUND)
+            self.assertEqual(self.client.post("/api/register/", {"username": "x", "password": "Pass-12345!"}).status_code, status.HTTP_404_NOT_FOUND)
+            self.assertEqual(self.me(access).status_code, status.HTTP_401_UNAUTHORIZED) # old password tokens stop working
+            self.assertEqual(self.me(self.token()).status_code, status.HTTP_200_OK) # microsoft still does
+
+    def test_keys_are_fetched_on_first_use_and_then_cached(self):
+        self.me(self.token())
+        self.me(self.token())
+        self.assertEqual(microsoft_keys._fetch.call_count, 1)
+
+    def test_microsoft_outage_keeps_old_keys_and_does_not_retry_every_request(self):
+        self.assertEqual(self.me(self.token()).status_code, status.HTTP_200_OK) # keys cached
+        microsoft_keys._fetched_at -= 2 * 60 * 60 # pretend they're older than the ttl
+        microsoft_keys._fetch.side_effect = requests.ConnectionError("microsoft is down")
+        microsoft_keys._fetch.reset_mock()
+        with self.assertLogs("boards.authentication", "WARNING"): # the failure is logged
+            for _ in range(3):
+                self.assertEqual(self.me(self.token()).status_code, status.HTTP_200_OK)
+        self.assertEqual(microsoft_keys._fetch.call_count, 1) # one failed try, then a pause
+
+    def test_microsoft_unreachable_without_cached_keys(self):
+        microsoft_keys._fetch.side_effect = requests.ConnectionError("microsoft is down")
+        with self.assertLogs("boards.authentication", "WARNING"):
+            res = self.me(self.token())
+        self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertIn("Can't reach Microsoft", res.data["detail"])
+
+    def test_microsoft_tokens_rejected_when_not_configured(self):
+        with self.settings(ENTRA_CLIENT_ID=""):
+            self.assertEqual(self.me(self.token()).status_code, status.HTTP_401_UNAUTHORIZED)
