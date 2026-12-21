@@ -5,8 +5,10 @@ import {
     deleteAttachment,
     ATTACHMENT_MAX_SIZE,
     ATTACHMENT_EXTENSIONS,
+    PREVIEW_TYPES,
     type Attachment,
 } from "../Api";
+import ImagePreview from "./ImagePreview";
 
 type Props = {
     taskId: number;
@@ -25,7 +27,7 @@ function formatDay(value: string) {
     return new Date(value).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 }
 
-// short label instead of an icon: IMG, PDF or TXT
+// short label instead of an icon: IMG, PDF or TXT (images get a thumbnail instead, see ImagePreview)
 function typeLabel(contentType: string) {
     if (contentType.startsWith("image/")) return "IMG";
     if (contentType === "application/pdf") return "PDF";
@@ -135,12 +137,16 @@ function AttachmentsPanel({ taskId, attachments, onChange, canDelete }: Props) {
                     {attachments.map((a) => (
                         <li key={a.id} className="group/attachment rounded-card bg-subtle px-3 py-2">
                             <div className="flex items-center gap-3">
-                                <span
-                                    aria-hidden="true"
-                                    className="flex h-7 w-9 shrink-0 items-center justify-center rounded-control bg-surface font-mono text-meta font-medium text-ink-muted ring-1 ring-line"
-                                >
-                                    {typeLabel(a.content_type)}
-                                </span>
+                                {PREVIEW_TYPES.includes(a.content_type) ? (
+                                    <ImagePreview attachment={a} onDownload={() => handleDownload(a)} />
+                                ) : (
+                                    <span
+                                        aria-hidden="true"
+                                        className="flex h-7 w-9 shrink-0 items-center justify-center rounded-control bg-surface font-mono text-meta font-medium text-ink-muted ring-1 ring-line"
+                                    >
+                                        {typeLabel(a.content_type)}
+                                    </span>
+                                )}
                                 <div className="min-w-0 flex-1">
                                     <button
                                         type="button"

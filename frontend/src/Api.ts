@@ -466,6 +466,11 @@ export async function updateComment(id: number, data: { text: string }): Promise
 export const ATTACHMENT_MAX_SIZE = 10 * 1024 * 1024;
 export const ATTACHMENT_EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".txt", ".md", ".csv", ".log"];
 
+// images shown in the page; the type is the one the backend detected from the contents, not the file name
+export const PREVIEW_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+// a thumbnail is the full file, so only small images load by themselves; bigger ones wait for a click
+export const PREVIEW_AUTOLOAD_MAX_SIZE = 2 * 1024 * 1024;
+
 // fetch with the bearer token, retried once after a token refresh; the caller reads the response
 async function authorizedFetch(path: string, init: RequestInit = {}): Promise<Response> {
     const send = async () => {
@@ -495,11 +500,16 @@ export async function uploadAttachment(taskId: number, file: File): Promise<Atta
     return res.json();
 }
 
-// a plain <a href> can't send the token, so the file is fetched as a blob and saved from a temporary link
-export async function downloadAttachment(attachment: Attachment): Promise<void> {
-    const res = await authorizedFetch(`/attachments/${attachment.id}/download/`);
+// a plain <a href> or <img src> can't send the token, so files are fetched as blobs
+export async function fetchAttachmentBlob(id: number): Promise<Blob> {
+    const res = await authorizedFetch(`/attachments/${id}/download/`);
     if (!res.ok) throw new Error(`Download failed: ${res.status}`);
-    const url = URL.createObjectURL(await res.blob());
+    return res.blob(); // keeps the response's content type, so an image blob displays as an image
+}
+
+// saved from a temporary link
+export async function downloadAttachment(attachment: Attachment): Promise<void> {
+    const url = URL.createObjectURL(await fetchAttachmentBlob(attachment.id));
     const link = document.createElement("a");
     link.href = url;
     link.download = attachment.name;
