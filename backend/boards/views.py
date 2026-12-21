@@ -1,19 +1,19 @@
 from django.shortcuts import render
 from django.conf import settings
-from django.http import Http404
+from django.http import Http404, FileResponse
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView, TokenVerifyView
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Case, When, IntegerField, F, Q
 from django.utils import timezone
-from boards.serializers import BoardSerializer, TaskSerializer, AssignedTaskSerializer, UserBoardSerializer, ColumnSerializer, CreateUserSerializer, BoardDetailSerializer, CommentSerializer, TaskDetailSerializer, MyTaskSerializer, NotificationSerializer, BoardInvitationSerializer
+from boards.serializers import BoardSerializer, TaskSerializer, AssignedTaskSerializer, UserBoardSerializer, ColumnSerializer, CreateUserSerializer, BoardDetailSerializer, CommentSerializer, TaskDetailSerializer, MyTaskSerializer, NotificationSerializer, BoardInvitationSerializer, TaskAttachmentSerializer
 from rest_framework import viewsets, generics, mixins
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from . models import Board, Task, Column, UserBoard, AssignedTask, Comment, Notification, BoardInvitation
+from . models import Board, Task, Column, UserBoard, AssignedTask, Comment, Notification, BoardInvitation, TaskAttachment
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from .permissions import BoardMemberPermission, ColumnPermission, TaskPermission, CommentPermission, AssignmentPermission, MembershipPermission, is_member, is_owner, ROLE_OWNER, ROLE_MEMBER
+from .permissions import BoardMemberPermission, ColumnPermission, TaskPermission, CommentPermission, AssignmentPermission, MembershipPermission, AttachmentPermission, is_member, is_owner, ROLE_OWNER, ROLE_MEMBER
 from rest_framework.decorators import action
 from rest_framework import status
 from rest_framework.throttling import UserRateThrottle
@@ -25,6 +25,10 @@ DRAFT_INPUT_MAX_LENGTH = 500
 
 class DraftRateThrottle(UserRateThrottle):
     scope = "ai_draft"  # rate set in settings
+
+
+class AttachmentUploadThrottle(UserRateThrottle):
+    scope = "attachment_upload"  # rate set in settings
 
 
 class UserBoardViewSet(viewsets.ModelViewSet):
@@ -336,3 +340,48 @@ class BoardInvitationViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, vie
             invitation = self._close(request, pk, BoardInvitation.Status.CANCELLED, owns_board)
             Notification.objects.filter(invitation=invitation, kind=Notification.Kind.BOARD_INVITE).delete() # nothing left to answer
         return Response(self.get_serializer(invitation).data)
+
+
+class TaskAttachmentViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, mixins.DestroyModelMixin, viewsets.GenericViewSet):
+    # list, upload (multipart), delete and download; no edits: a changed file is a new upload
+    serializer_class = TaskAttachmentSerializer
+    permission_classes = [IsAuthenticated, AttachmentPermission]
+
+    def get_queryset(self):
+        qs = TaskAttachment.objects.filter(task__board__userboard__user=self.request.user).select_related("uploaded_by", "task__board")
+        task_id = self.request.query_params.get("task")
+        if task_id is not None:
+            qs = qs.filter(task_id=task_id)
+        return qs
+
+    def get_throttles(self):
+        throttles = super().get_throttles()
+        if self.action == "create":
+            throttles.append(AttachmentUploadThrottle())
+        return throttles
+
+    def perform_create(self, serializer):
+        task = serializer.validated_data["task"]
+        attachment = None
+        try:
+            with transaction.atomic(): # the attachment and its notifications are saved together or not at all
+                attachment = serializer.save(uploaded_by=self.request.user)
+                assignees = [a.user for a in task.assignments.select_related("user")]
+                notify(Notification.Kind.ATTACHMENT, self.request.user, task.board, assignees, task=task)
+        except Exception:
+            # the file is written to storage before the row; on rollback remove it so it isn't left orphaned
+            if attachment is not None and attachment.file.name:
+                attachment.file.storage.delete(attachment.file.name)
+            raise
+
+    @action(detail=True, methods=["get"])
+    def download(self, request, pk=None):
+        attachment = self.get_object() # 404 outside your boards
+        try:
+            file = attachment.file.open("rb")
+        except FileNotFoundError:
+            raise Http404
+        response = FileResponse(file, as_attachment=True, filename=attachment.original_name, content_type=attachment.content_type)
+        response["X-Content-Type-Options"] = "nosniff" # the browser must not guess another type
+        response["Cache-Control"] = "private, no-store" # files of private boards stay out of shared caches
+        return response

@@ -65,6 +65,7 @@ REST_FRAMEWORK = {
         'anon': '20/minute',
         'user': '300/minute',
         'ai_draft': '10/minute',
+        'attachment_upload': '30/minute',
     },
 }
 
@@ -149,6 +150,18 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.0/howto/static-files/
 
 STATIC_URL = 'static/'
+
+# uploaded files (task attachments): saved through django's storage api, on disk for now.
+# never served by url (no MEDIA_URL route); they're only downloaded through the api
+MEDIA_ROOT = BASE_DIR / "media"
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+}
+
+# attachment limits; the type is checked from the contents (boards/attachments.py)
+ATTACHMENT_MAX_SIZE = env.int("ATTACHMENT_MAX_SIZE", default=10 * 1024 * 1024) # bytes
+ATTACHMENT_MAX_PER_TASK = env.int("ATTACHMENT_MAX_PER_TASK", default=20)
 
 # app logs in the terminal (e.g. why a microsoft token was rejected); in january they go to application insights
 LOGGING = {

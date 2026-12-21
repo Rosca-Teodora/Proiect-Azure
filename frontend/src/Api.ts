@@ -284,6 +284,7 @@ export type TaskDetail = {
     description: string;
     comments: Comment[]
     assignees: Assignment[];
+    attachments: Attachment[];
     created_date: string;
     last_edited_date: string;
     status: number;
@@ -297,6 +298,17 @@ export type Assignment = {
     task: number;
     user: number;
     username: string;
+};
+
+export type Attachment = {
+    id: number;
+    task: number;
+    name: string; // original file name, cleaned by the backend
+    content_type: string; // detected from the contents, e.g. "image/png"
+    size: number; // bytes
+    uploaded_by: number | null;
+    uploaded_by_username: string | null;
+    created_date: string;
 };
 
 
@@ -375,7 +387,7 @@ export async function deleteAssignment(id: number): Promise<void> {
     await mutate(`/assignments/${id}/`, "DELETE");
 }
 
-export type NotificationKind = "ASSIGNED" | "COMMENT" | "ADDED_TO_BOARD" | "BOARD_INVITE" | "INVITE_ACCEPTED";
+export type NotificationKind = "ASSIGNED" | "COMMENT" | "ADDED_TO_BOARD" | "BOARD_INVITE" | "INVITE_ACCEPTED" | "ATTACHMENT";
 
 export type AppNotification = {
     id: number;
@@ -446,4 +458,67 @@ export async function updateTask(id: number, data: { title?: string; description
 
 export async function updateComment(id: number, data: { text: string }): Promise<Comment> {
     return mutate(`/comments/${id}/`, "PATCH", data);
+}
+
+
+// ATTACHMENTS
+// same limits as the backend (ATTACHMENT_MAX_SIZE, allowed types); checked here only for a quick message, the api decides
+export const ATTACHMENT_MAX_SIZE = 10 * 1024 * 1024;
+export const ATTACHMENT_EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".txt", ".md", ".csv", ".log"];
+
+// images shown in the page; the type is the one the backend detected from the contents, not the file name
+export const PREVIEW_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+// a thumbnail is the full file, so only small images load by themselves; bigger ones wait for a click
+export const PREVIEW_AUTOLOAD_MAX_SIZE = 2 * 1024 * 1024;
+
+// fetch with the bearer token, retried once after a token refresh; the caller reads the response
+async function authorizedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+    const send = async () => {
+        const token = await getToken();
+        return fetch(`${BASE_URL}${path}`, {
+            ...init,
+            headers: { ...(init.headers ?? {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        });
+    };
+    const res = await send();
+    if (res.status === 401 && await refreshAccessToken()) {
+        return send();
+    }
+    return res;
+}
+
+export async function uploadAttachment(taskId: number, file: File): Promise<Attachment> {
+    const body = new FormData(); // no Content-Type header: the browser sets multipart with its boundary
+    body.append("task", String(taskId));
+    body.append("file", file);
+    const res = await authorizedFetch("/attachments/", { method: "POST", body });
+    if (!res.ok) {
+        const data = await res.json().catch(() => null); // the backend explains why (size, type, limit)
+        const reason = Array.isArray(data?.file) ? data.file[0] : data?.detail;
+        throw new Error(reason ?? `Upload failed: ${res.status}`);
+    }
+    return res.json();
+}
+
+// a plain <a href> or <img src> can't send the token, so files are fetched as blobs
+export async function fetchAttachmentBlob(id: number): Promise<Blob> {
+    const res = await authorizedFetch(`/attachments/${id}/download/`);
+    if (!res.ok) throw new Error(`Download failed: ${res.status}`);
+    return res.blob(); // keeps the response's content type, so an image blob displays as an image
+}
+
+// saved from a temporary link
+export async function downloadAttachment(attachment: Attachment): Promise<void> {
+    const url = URL.createObjectURL(await fetchAttachmentBlob(attachment.id));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = attachment.name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000); // give the browser time to start the download
+}
+
+export async function deleteAttachment(id: number): Promise<void> {
+    await mutate(`/attachments/${id}/`, "DELETE");
 }
