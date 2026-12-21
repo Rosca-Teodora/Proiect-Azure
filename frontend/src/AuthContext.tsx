@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { login as apiLogin, logout as apiLogout, isLoggedIn, getMe, type CurrentUser } from "./Api";
+import { microsoftAccount, signOutOfMicrosoft } from "./msal";
 
 type AuthContextType = {
     authenticated: boolean;
@@ -32,6 +33,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     function logout() {
+        if (microsoftAccount()) void signOutOfMicrosoft();
         apiLogout();
         setAuthenticated(false);
         setUser(null);

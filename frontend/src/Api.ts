@@ -1,6 +1,10 @@
+import { microsoftAccessToken, microsoftAccount } from "./msal";
+
 const BASE_URL = import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8000/api";
 
-function getToken(): string | null {
+// bearer token for the api: from msal after a microsoft sign-in, otherwise the password login's token
+async function getToken(): Promise<string | null> {
+    if (microsoftAccount()) return microsoftAccessToken();
     return localStorage.getItem("access");
 }
 
@@ -37,12 +41,13 @@ export function logout(): void {
 }
 
 export function isLoggedIn(): boolean {
-    return localStorage.getItem("access") !== null;
+    return localStorage.getItem("access") !== null || microsoftAccount() !== null;
 }
 
 
 
 async function refreshAccessToken(): Promise<boolean> {
+    if (microsoftAccount()) return (await microsoftAccessToken(true)) !== null; // msal renews its own tokens
     const refresh = localStorage.getItem("refresh");
     if (!refresh) return false;
 
@@ -66,7 +71,7 @@ async function refreshAccessToken(): Promise<boolean> {
 
 
 async function request(path: string) { // request helper to attach auth, check status and parse json 
-    let token = getToken();
+    let token = await getToken();
     let res = await fetch(`${BASE_URL}${path}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
@@ -74,7 +79,7 @@ async function request(path: string) { // request helper to attach auth, check s
   if (res.status === 401) { // token expired
     const isRefreshed = await refreshAccessToken();
     if (isRefreshed) {
-        token = getToken();
+        token = await getToken();
         res = await fetch(`${BASE_URL}${path}`, {
             headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
@@ -95,8 +100,8 @@ async function request(path: string) { // request helper to attach auth, check s
 // POST helper that retries once after a token refresh, so callers can keep
 // their own status handling instead of going through mutate()
 async function post(path: string, body: unknown): Promise<Response> {
-    const send = () => {
-        const token = getToken();
+    const send = async () => {
+        const token = await getToken();
         return fetch(`${BASE_URL}${path}`, {
             method: "POST",
             headers: {
@@ -326,8 +331,8 @@ export function getMyAssignedTasks(): Promise<MyTask[]> {
 
 // helper to handle both delete and patch (both post requests)
 async function mutate(path: string, method: string, body?: unknown) {
-  const send = () => {
-    const token = getToken();
+  const send = async () => {
+    const token = await getToken();
     return fetch(`${BASE_URL}${path}`, {
       method,
       headers: {

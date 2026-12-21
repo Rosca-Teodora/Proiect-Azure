@@ -38,9 +38,20 @@ INSTALLED_APPS = [
     'corsheaders',
 ]
 
+# microsoft entra id multitenant and personal accounts
+# any microsoft account can sign in
+# the client id is the api's audience
+ENTRA_CLIENT_ID = env("ENTRA_CLIENT_ID", default="")
+ENTRA_JWKS_URL = env("ENTRA_JWKS_URL", default="https://login.microsoftonline.com/common/discovery/v2.0/keys")
+ENTRA_SCOPE = "access_as_user"
+
+# local username/password login (+ register); can be turned off in the cloud without code changes
+PASSWORD_LOGIN_ENABLED = env.bool("PASSWORD_LOGIN_ENABLED", default=True)
+
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'boards.authentication.EntraIDAuthentication', # microsoft tokens (rs256)
+        'boards.authentication.PasswordJWTAuthentication', # password login tokens (hs256)
     ],
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
@@ -138,3 +149,11 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.0/howto/static-files/
 
 STATIC_URL = 'static/'
+
+# app logs in the terminal (e.g. why a microsoft token was rejected); in january they go to application insights
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "loggers": {"boards": {"handlers": ["console"], "level": "INFO"}},
+}

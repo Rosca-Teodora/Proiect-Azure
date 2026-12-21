@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { useAuth } from "../AuthContext";
 import { register } from "../Api";
+import { microsoftLoginEnabled } from "../msal";
+import MicrosoftButton from "../components/MicrosoftButton";
 
 function Register() {
     const [username, setUsername] = useState("");
@@ -49,6 +51,20 @@ function Register() {
 
             <section className="w-full rounded-panel border border-line bg-surface p-6 shadow-[0_20px_50px_-30px_rgba(28,24,21,0.45)]">
                 <h2 className="text-label font-semibold tracking-[-0.01em] text-ink">Create an account</h2>
+
+                {microsoftLoginEnabled && (
+                    <>
+                        <MicrosoftButton />
+                        <p className="mt-2 text-meta text-ink-muted">
+                            Your MiniJira account is created the first time you continue with Microsoft.
+                        </p>
+                        <div className="mt-5 flex items-center gap-3 text-meta text-ink-faint">
+                            <span className="h-px flex-1 bg-line" />
+                            or create a MiniJira account
+                            <span className="h-px flex-1 bg-line" />
+                        </div>
+                    </>
+                )}
 
                 <form onSubmit={handleSubmit} className="mt-5 flex flex-col gap-4" noValidate>
                     <label className="flex flex-col gap-1">

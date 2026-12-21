@@ -1,4 +1,7 @@
 from django.shortcuts import render
+from django.conf import settings
+from django.http import Http404
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView, TokenVerifyView
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Case, When, IntegerField, F, Q
@@ -183,7 +186,27 @@ class TaskViewSet(viewsets.ModelViewSet):
             )
         return Response(result)
 
-class CreateUserView(generics.CreateAPIView): # register view
+class PasswordLoginOnly:
+    # the password endpoints disappear (404) when PASSWORD_LOGIN_ENABLED is false
+    def initial(self, request, *args, **kwargs):
+        if not settings.PASSWORD_LOGIN_ENABLED:
+            raise Http404
+        super().initial(request, *args, **kwargs)
+
+
+class PasswordTokenObtainPairView(PasswordLoginOnly, TokenObtainPairView):
+    pass
+
+
+class PasswordTokenRefreshView(PasswordLoginOnly, TokenRefreshView):
+    pass
+
+
+class PasswordTokenVerifyView(PasswordLoginOnly, TokenVerifyView):
+    pass
+
+
+class CreateUserView(PasswordLoginOnly, generics.CreateAPIView): # register view
     serializer_class = CreateUserSerializer
     queryset = get_user_model().objects.all()
     permission_classes = [AllowAny]

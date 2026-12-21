@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../AuthContext";
+import { microsoftLoginEnabled, passwordLoginEnabled } from "../msal";
+import MicrosoftButton from "../components/MicrosoftButton";
 
 function Login() {
     const notice = (useLocation().state as { message?: string } | null)?.message;
@@ -49,6 +51,18 @@ function Login() {
                     </p>
                 )}
 
+                {microsoftLoginEnabled && <MicrosoftButton />}
+
+                {microsoftLoginEnabled && passwordLoginEnabled && (
+                    <div className="mt-5 flex items-center gap-3 text-meta text-ink-faint">
+                        <span className="h-px flex-1 bg-line" />
+                        or with a MiniJira account
+                        <span className="h-px flex-1 bg-line" />
+                    </div>
+                )}
+
+                {passwordLoginEnabled && (
+                <>
                 <form onSubmit={handleSubmit} className="mt-5 flex flex-col gap-4" noValidate>
                     <label className="flex flex-col gap-1">
                         <span className="text-meta font-medium text-ink-muted">Username</span>
@@ -101,6 +115,8 @@ function Login() {
                         Sign up
                     </Link>
                 </p>
+                </>
+                )}
             </section>
         </main>
     );

@@ -18,11 +18,7 @@ from django.contrib import admin
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from boards.views import BoardViewSet, ColumnViewSet, TaskViewSet, UserBoardViewSet, AssignedTaskViewSet, CreateUserView, CommentViewSet, MeView, NotificationViewSet, BoardInvitationViewSet
-from rest_framework_simplejwt.views import (
-    TokenObtainPairView,
-    TokenRefreshView,
-    TokenVerifyView
-)
+from boards.views import PasswordTokenObtainPairView, PasswordTokenRefreshView, PasswordTokenVerifyView
 
 router = DefaultRouter()
 router.register(r"boards", BoardViewSet)
@@ -37,9 +33,9 @@ router.register(r"invitations", BoardInvitationViewSet, basename="invitation")
 urlpatterns = [
     path('admin/', admin.site.urls),
     path("api/", include(router.urls)),
-    path('api/token/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
-    path('api/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
-    path('api/token/verify/', TokenVerifyView.as_view(), name='token_verify'),
+    path('api/token/', PasswordTokenObtainPairView.as_view(), name='token_obtain_pair'),
+    path('api/token/refresh/', PasswordTokenRefreshView.as_view(), name='token_refresh'),
+    path('api/token/verify/', PasswordTokenVerifyView.as_view(), name='token_verify'),
     path('api/register/', CreateUserView.as_view(), name='register'),
     path('api/me/', MeView.as_view(), name='me')
 ]
