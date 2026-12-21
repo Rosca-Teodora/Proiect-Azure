@@ -162,3 +162,19 @@ class Notification(models.Model):
 
     def __str__(self):
         return f"{self.get_kind_display()} -> {self.recipient}"
+
+
+class EntraIdentity(models.Model):
+    # links a microsoft account (tenant + object id, both stable) to the local user created at its first sign-in
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="entra_identity")
+    tenant_id = models.CharField(max_length=36) # tid claim: the user's directory (personal accounts share one)
+    object_id = models.CharField(max_length=36) # oid claim: the user inside that directory
+    created_date = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["tenant_id", "object_id"], name="unique_entra_account")
+        ]
+
+    def __str__(self):
+        return f"{self.user} ({self.tenant_id}/{self.object_id})"
